@@ -50,6 +50,43 @@ h1 { font-family: var(--font-display); font-weight: 800; font-size: 30px; letter
 .meta { display: flex; flex-wrap: wrap; gap: 6px 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .meta b { color: var(--fg); font-weight: 600; }
 .meta .you b { color: var(--you); } .meta .cpu b { color: var(--cpu); }
+.meta .both b.y { color: var(--you); } .meta .both b.c { color: var(--cpu); }
+.meta .short, .menuwrap, .lbl-short { display: none; }
+.menuwrap { position: relative; }
+#menuBtn { font-size: 16px; line-height: 1; padding: 6px 11px; }
+.menu { position: absolute; right: 0; top: calc(100% + 6px); z-index: 25; min-width: 170px; display: grid; gap: 4px; padding: 6px;
+  background: var(--panel); border: 1px solid var(--accent); box-shadow: 0 6px 18px rgba(0, 0, 0, 0.5); }
+.menu[hidden] { display: none; }
+.menu .btn { text-align: left; display: flex; justify-content: space-between; gap: 8px; padding: 9px 10px; font-size: 13px; }
+/* Tablets and phones: a short top bar. Turn, cities (yours / enemy), awaiting orders; End turn plus a menu. */
+@media (max-width: 920px) {
+  .meta .long { display: none; }
+  .meta .short { display: inline; }
+  .menuwrap { display: block; }
+  #helpBtn, #saveBtn, #loadBtn, #newBtn { display: none; }
+}
+/* Phones: title with the menu opposite it, then turn · cities · orders with End turn on the right. */
+@media (max-width: 600px) {
+  header { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px 10px; }
+  header h1 { grid-column: 1; grid-row: 1; }
+  header .menuwrap { grid-column: 2; grid-row: 1; justify-self: end; }
+  header .meta { grid-column: 1; grid-row: 2; gap: 4px 10px; align-self: center; }
+  header #endBtn { grid-column: 2; grid-row: 2; align-self: center; }
+  header #endBtn kbd, header .spacer { display: none; }
+  .lbl-long { display: none; } .lbl-short { display: inline; }
+  .main { gap: 10px; }
+  /* Unit panel: name, location, strength, moves, fuel and status on the left, the arrows on the right,
+     all in one short block under the map. The order buttons follow below. */
+  #unitPanel { grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: auto 1fr; gap: 8px 10px; padding: 10px; }
+  #unitPanel > * { grid-column: 1 / -1; }
+  #unitPanel > h3, .ph-hide { display: none; }
+  #unitPanel .unitmain { display: contents; }
+  #unitPanel .title-row { grid-column: 1; grid-row: 1; }
+  #unitPanel .unitmain .stats { grid-column: 1; grid-row: 2; align-self: start; font-size: 12px; gap: 2px 8px; }
+  #unitPanel .movepad { grid-column: 2; grid-row: 1 / span 2; align-self: start; }
+  .dpad { grid-template-columns: repeat(3, 40px); grid-auto-rows: 36px; }
+  .repeatrow .btn { padding: 6px 0; font-size: 11px; }
+}
 .spacer { flex: 1; }
 .btn {
   font: inherit; font-size: 12px; color: var(--fg); background: var(--panel-2);
@@ -240,6 +277,15 @@ details.guide code { color: var(--fg); }
     <input type="file" id="loadFile" accept=".json,application/json" hidden>
     <button class="btn" id="newBtn">New map</button>
     <button class="btn primary" id="endBtn">End turn <kbd>Enter</kbd></button>
+    <div class="menuwrap">
+      <button class="btn" id="menuBtn" aria-haspopup="menu" aria-expanded="false" aria-controls="menuList" aria-label="Menu">☰</button>
+      <div class="menu" id="menuList" role="menu" hidden>
+        <button class="btn" role="menuitem" data-menu="saveBtn">Save map</button>
+        <button class="btn" role="menuitem" data-menu="loadBtn">Load map</button>
+        <button class="btn" role="menuitem" data-menu="helpBtn">Help <kbd>?</kbd></button>
+        <button class="btn" role="menuitem" data-menu="newBtn">New map</button>
+      </div>
+    </div>
   </header>
 
   <div class="main">
@@ -249,7 +295,7 @@ details.guide code { color: var(--fg); }
         <canvas class="mini-map" id="mini" hidden aria-label="Mini-map. Click or drag to move the view."></canvas>
         <div class="overlay" id="overlay" hidden><div class="card"><h2 id="overTitle"></h2><div id="overText"></div><div class="actions" style="justify-content:center"><button class="btn" id="overStats">War record</button><button class="btn primary" id="overNew">Play a new map</button></div></div></div>
       </div>
-      <div class="maprow"><div class="status" id="status">Hover a tile for details.</div><button class="btn" id="statsBtn">War record</button><button class="btn" id="miniBtn" aria-pressed="false">Mini-map <kbd>M</kbd></button></div>
+      <div class="maprow"><div class="status" id="status"></div><button class="btn" id="statsBtn">War record</button><button class="btn" id="zoomBtn" aria-pressed="false">Zoom in <kbd>+</kbd></button><button class="btn" id="miniBtn" aria-pressed="false">Mini-map <kbd>M</kbd></button></div>
       <section class="panel cities" id="cityList" aria-label="Your cities"></section>
       <div class="modal" id="newMenu" hidden role="dialog" aria-modal="true" aria-labelledby="newMenuTitle">
         <div class="card">
@@ -299,6 +345,13 @@ details.guide code { color: var(--fg); }
           <div class="actions"><button class="btn" id="surrenderFight">Fight to the end <kbd>Esc</kbd></button><button class="btn primary" id="surrenderAccept">Accept surrender and win</button></div>
         </div>
       </div>
+      <div class="modal" id="prodConfirm" hidden role="alertdialog" aria-modal="true" aria-labelledby="prodConfirmTitle" aria-describedby="prodConfirmText">
+        <div class="card">
+          <h2 id="prodConfirmTitle">CHANGE PRODUCTION?</h2>
+          <p id="prodConfirmText"></p>
+          <div class="actions"><button class="btn" id="prodCancel">Cancel <kbd>Esc</kbd></button><button class="btn primary" id="prodGo">Build it <kbd>Enter</kbd></button></div>
+        </div>
+      </div>
       <div class="modal" id="endConfirm" hidden role="alertdialog" aria-modal="true" aria-labelledby="endConfirmTitle" aria-describedby="endConfirmText">
         <div class="card">
           <h2 id="endConfirmTitle">END TURN?</h2>
@@ -315,7 +368,7 @@ details.guide code { color: var(--fg); }
         <h3>Controls</h3>
         <div>Click a unit or your city to select. Click a far tile to set a destination; an adjacent tile moves one step.</div>
         <div>Click an enemy unit, or right-click any unit, to see its hit points. <kbd>?</kbd> opens the field manual: every unit's stats, rules and odds.</div>
-        <div>On Large and Huge maps, drag the map or scroll to look around. It follows the selected unit; <kbd>F</kbd> centers on it. <kbd>M</kbd> shows the mini-map; click it to jump.</div>
+        <div>On Large and Huge maps, drag the map or scroll to look around. It follows the selected unit; <kbd>F</kbd> centers on it. <kbd>M</kbd> shows the mini-map; click it to jump. <kbd>+</kbd> and <kbd>−</kbd> zoom the map in and out.</div>
         <div><kbd>←↑→↓</kbd> move · <kbd>Q</kbd><kbd>E</kbd><kbd>Z</kbd><kbd>C</kbd> diagonals · hold <kbd>Shift</kbd> to keep going that way every turn</div>
         <div><kbd>G</kbd> go to (then click) · <kbd>S</kbd> sentry · <kbd>W</kbd> wait (back of the line) · <kbd>Space</kbd> skip this turn · <kbd>H</kbd> send aircraft home · <kbd>X</kbd> explore (aircraft and ships) · <kbd>P</kbd> fighter patrol (then click the far end)</div>
         <div><kbd>O</kbd> unload in your city · <kbd>L</kbd> load onto a transport (armies, tanks) or carrier (fighters) in the same city; fighters can also fly straight onto a carrier · <kbd>U</kbd> wake cargo</div>
@@ -1247,8 +1300,11 @@ function executeOrders(u) {
 // seen when the order was given, or when they're next to the destination and something is sitting on it.
 function gotoHalt(u) {
   const o = u.orders;
-  if (u.owner !== 0 || o?.kind !== "goto" || u.carriedBy) return false;
+  if (u.owner !== 0 || o?.kind !== "goto") return false;
   const name = UNIT_TYPES[u.type].name, stop = (msg) => { u.orders = null; log(msg, "bad"); return true; };
+  // The destination was unexplored when the order was given and has turned out to be the wrong terrain.
+  if (badDestination(u, o.x, o.y)) return stop(`Your <b>${name}</b> at ${u.x},${u.y} stopped: its destination ${o.x},${o.y} turned out to be ${G.terrain[idx(o.x, o.y)] ? "land" : "sea"}.`);
+  if (u.carriedBy) return false;
   if (!o.seen) { o.seen = enemiesInSight(u, o.x, o.y).map(e => e.id); return false; } // order from an old save
   const fresh = enemiesInSight(u, o.x, o.y).filter(e => !o.seen.includes(e.id));
   if (fresh.length) {
@@ -1712,7 +1768,21 @@ function fuelWarning(u, x, y) {
 }
 const fuelConfirm = document.getElementById("fuelConfirm");
 let fuelPending = null;
+// Is (x, y) a destination this unit can never reach? Land units can't go to sea (unless one of your
+// transports is sitting there to board), and ships can't go onto land (except into one of your cities).
+// Only tiles the player has seen count; unexplored ones are given the benefit of the doubt.
+function badDestination(u, x, y) {
+  const i = idx(x, y), d = UNIT_TYPES[u.type].domain, name = UNIT_TYPES[u.type].name.toLowerCase();
+  if (!G.seen[u.owner][i] || d === "air") return null;
+  if (d === "land" && G.terrain[i] === 0 && !unitsAt(x, y).some(o => o.owner === u.owner && UNIT_TYPES[o.type].carries === "land"))
+    return `That's sea: your ${name} can't go there. Pick a land tile, or one of your transports.`;
+  if (d === "sea" && G.terrain[i] === 1 && G.cityIdx.get(i)?.owner !== u.owner && !(G.cityIdx.get(i) && UNIT_TYPES[u.type].cityAttack))
+    return `That's land: your ${name} can't go there. Pick a sea tile or one of your port cities.`;
+  return null;
+}
 function orderGoto(u, x, y) {
+  const bad = badDestination(u, x, y);
+  if (bad) { flash(bad); return; }
   const warn = fuelWarning(u, x, y);
   if (!warn) { setGoto(u, x, y); return; }
   fuelPending = { id: u.id, x, y };
@@ -1878,12 +1948,23 @@ const T = CONFIG.tile;
 let blink = 0, visCache = new Uint8Array(N);
 
 // Tiles visible in the map window: up to viewTiles across, and rows in the same proportion (64×40).
+// Zoom: 1 = normal, 2 = every square drawn twice as big (the window stays the same size and scrolls).
+const ZOOM_KEY = "empire-zoom";
+// Phones start one step closer (the full map is too small to tap); the Zoom button doubles whatever the base is.
+const phoneMQ = typeof matchMedia === "function" ? matchMedia("(max-width: 600px), (max-height: 500px) and (hover: none)") : null;
+let zoomed = (() => { try { return localStorage.getItem(ZOOM_KEY) === "2"; } catch (e) { return false; } })();
+const zoomBase = () => (phoneMQ?.matches ? 2 : 1);
+const zoomF = () => zoomBase() * (zoomed ? 2 : 1);
+// Phones held upright get a taller, nearly square map window.
+const phoneTallMQ = typeof matchMedia === "function" ? matchMedia("(max-width: 600px)") : null;
 function viewSize() {
   const vw = Math.min(W, CONFIG.viewTiles);
-  return [vw, Math.min(H, Math.round(vw * CONFIG.viewRows / CONFIG.viewTiles))];
+  const z = zoomF(), ratio = phoneTallMQ?.matches ? 0.9 : CONFIG.viewRows / CONFIG.viewTiles;
+  return [vw / z, Math.min(H, Math.round(vw * ratio) / z)];
 }
 function sizeCanvas() {
-  const dpr = Math.min(2, window.devicePixelRatio || 1, 4096 / (W * T)); // keep the backing canvas a sane size on Huge
+  // Sharp on high-res screens and when zoomed, but keep the backing canvas a sane size (iPads cap canvas area).
+  const dpr = Math.min((window.devicePixelRatio || 1) * zoomF(), 4, Math.sqrt(1.6e7 / (W * H * T * T)));
   canvas.width = W * T * dpr; canvas.height = H * T * dpr;
   // The window shows at most CONFIG.viewTiles columns at Medium's tile size; bigger maps scroll.
   const [vw, vh] = viewSize();
@@ -1971,6 +2052,24 @@ function scrollToTile(x, y, margin = 3) {
 }
 // True when the map is bigger than its window (Large and Huge).
 const mapScrolls = () => { const [vw, vh] = viewSize(); return W > vw || H > vh; };
+function setZoom(on, remember = true) {
+  if (!G) { zoomed = on; updateZoomBtn(); return; }
+  // Keep the same spot in the middle of the window (or the selected unit, if there is one).
+  const t0 = canvas.clientWidth / W, u = selUnit();
+  const cx = u ? u.x + 0.5 : t0 ? (mapScroll.scrollLeft + mapScroll.clientWidth / 2) / t0 : W / 2;
+  const cy = u ? u.y + 0.5 : t0 ? (mapScroll.scrollTop + mapScroll.clientHeight / 2) / t0 : H / 2;
+  zoomed = on;
+  if (remember) try { localStorage.setItem(ZOOM_KEY, on ? "2" : "1"); } catch (e) {}
+  sizeCanvas(); renderAll(); updateZoomBtn();
+  const t = canvas.clientWidth / W;
+  mapScroll.scrollTo({ left: cx * t - mapScroll.clientWidth / 2, top: cy * t - mapScroll.clientHeight / 2, behavior: "auto" });
+  drawMini();
+}
+function updateZoomBtn() {
+  const b = document.getElementById("zoomBtn");
+  b.setAttribute("aria-pressed", String(zoomed)); b.classList.toggle("on", zoomed);
+  b.innerHTML = `${zoomed ? "Zoom out" : "Zoom in"} <kbd>${zoomed ? "−" : "+"}</kbd>`;
+}
 function centerOn(x, y) {
   const t = canvas.clientWidth / W; if (!t) return;
   mapScroll.scrollTo({ left: x * t - mapScroll.clientWidth / 2 + t / 2, top: y * t - mapScroll.clientHeight / 2 + t / 2, behavior: reduceMotion ? "auto" : "smooth" });
@@ -2040,32 +2139,35 @@ function renderMeta() {
   const enemyKnown = G.cities.filter(c => G.known[0][c.id] > 0).length;
   const waiting = G.units.filter(needsOrders).length;
   document.getElementById("meta").innerHTML =
-    `<span>${G.size === "custom" ? "Custom" : MAP_SIZES[G.size]?.name || "Map"} <b>${W}×${H}</b></span><span>Turn <b>${G.turn}</b></span><span class="you">Your cities <b>${mine}</b></span>` +
-    `<span class="cpu" title="Enemy cities you know about">Enemy cities <b>${enemyKnown}</b></span><span title="Your units still waiting for orders this turn">Awaiting orders <b>${waiting}</b></span>`;
+    `<span class="long">${G.size === "custom" ? "Custom" : MAP_SIZES[G.size]?.name || "Map"} <b>${W}×${H}</b></span><span>Turn <b>${G.turn}</b></span><span class="you long">Your cities <b>${mine}</b></span>` +
+    `<span class="cpu long" title="Enemy cities you know about">Enemy cities <b>${enemyKnown}</b></span>` +
+    `<span class="both short" title="Your cities / enemy cities you know about">Cities <b class="y">${mine}</b> / <b class="c">${enemyKnown}</b></span>` +
+    `<span title="Your units still waiting for orders this turn"><span class="lbl-long">Awaiting orders</span><span class="lbl-short">Orders</span> <b>${waiting}</b></span>`;
 }
 
 function renderUnitPanel() {
   const el = document.getElementById("unitPanel"), u = selUnit();
   if (!u) {
-    el.innerHTML = `<h3>Unit</h3><div class="empty">${G.units.some(needsOrders) ? "No unit selected." : "All units have orders. End the turn when ready."}</div>` +
-      `<div class="row"><button class="btn" data-act="next">Next unit <kbd>N</kbd></button></div>`;
+    const more = G.units.some(needsOrders);
+    el.innerHTML = `<h3>Unit</h3><div class="empty">${more ? "No unit selected." : "All units have orders. End the turn when ready."}</div>` +
+      `<div class="row">${more || G.over ? `<button class="btn" data-act="next">Next unit <kbd>N</kbd></button>` : `<button class="btn primary" data-act="endturn">End turn <kbd>Enter</kbd></button>`}</div>`;
     return;
   }
   const t = UNIT_TYPES[u.type], carrier = u.carriedBy ? unitById(u.carriedBy) : null;
-  const status = u.orders ? (u.orders.kind === "dir" ? `Heading ${DIR_NAMES[u.orders.dx + "," + u.orders.dy]} until something's in the way` : u.orders.kind === "explore" ? "Exploring" : u.orders.kind === "patrol" ? `Patrolling ${u.orders.ax},${u.orders.ay} ↔ ${u.orders.bx},${u.orders.by}` : u.orders.kind === "home" ? `Returning to ${u.orders.unitId ? "carrier" : cityAt(u.orders.x, u.orders.y)?.name ?? "base"} at ${u.orders.x},${u.orders.y}` : `Heading to ${u.orders.x},${u.orders.y}`) : u.sentry ? "On sentry" : u.waitSeq && u.moves ? "Waiting: comes back after the others" : carrier ? "Aboard transport" : u.moves ? "Awaiting orders" : "Done this turn";
+  const status = u.orders ? (u.orders.kind === "dir" ? `Heading ${DIR_NAMES[u.orders.dx + "," + u.orders.dy]}<span class="ph-hide"> until something's in the way</span>` : u.orders.kind === "explore" ? "Exploring" : u.orders.kind === "patrol" ? `Patrolling ${u.orders.ax},${u.orders.ay} ↔ ${u.orders.bx},${u.orders.by}` : u.orders.kind === "home" ? `Returning to ${u.orders.unitId ? "carrier" : cityAt(u.orders.x, u.orders.y)?.name ?? "base"} at ${u.orders.x},${u.orders.y}` : `Heading to ${u.orders.x},${u.orders.y}`) : u.sentry ? "On sentry" : u.waitSeq && u.moves ? "Waiting: comes back after the others" : carrier ? "Aboard transport" : u.moves ? "Awaiting orders" : "Done this turn";
   const home = t.fuel ? nearestRefuel(u) : null;
   const lowFuel = home && u.fuel <= cheb(u, home) + 1 && cheb(u, home) > 0;
   let html = `<h3>Unit</h3><div class="title-row"><span class="name" style="color:var(--you)">${t.name}</span><span class="chip">${u.x},${u.y}</span>${lowFuel ? '<span class="chip warn">Low fuel</span>' : ""}${isCrippled(u) && t.hp > 1 ? '<span class="chip warn">Half speed</span>' : ""}${t.stealth ? (hiddenFrom(u, 1) ? '<span class="chip">Submerged</span>' : '<span class="chip warn">Spotted</span>') : ""}</div>`;
   html += `<div class="unitmain"><dl class="stats"><dt>Strength</dt><dd>${u.hp}/${t.hp} hp · ${t.str} dmg</dd><dt>Moves</dt><dd>${u.moves}/${maxMoves(u)}${maxMoves(u) < t.moves ? ` (normally ${t.moves})` : ""}</dd>`;
-  if (u.hp < t.hp) { const inCity = cityAt(u.x, u.y)?.owner === 0; html += `<dt>Repair</dt><dd>${inCity ? `+${CONFIG.cityRepair} hp next turn` : `rested ${Math.min(u.idle || 0, CONFIG.fieldRestTurns)}/${CONFIG.fieldRestTurns} turns${u.acted ? " (moved this turn)" : ""}`}</dd>`; }
-  html += `<dt>Sight</dt><dd>${UNIT_TYPES[u.type].sight ?? CONFIG.sight} tile${(UNIT_TYPES[u.type].sight ?? CONFIG.sight) > 1 ? "s" : ""}</dd>`;
-  if (t.ranged) html += `<dt>Ranged</dt><dd>Fires at adjacent ${[].concat(t.ranged.vs).join("/")} units${t.ranged.returnFire ? ` (${[].concat(t.ranged.returnFire).join("/")} units fire back once)` : ""} · ${t.ranged.dmg ?? t.str} dmg · ${t.ranged.endsTurn ? "ends its turn" : t.ranged.perTurn ? `${t.ranged.perTurn} per turn${t.ranged.cityPerTurn != null ? ` outside cities (${shotsSpent(u) ? "used" : "ready"}), ${t.ranged.cityPerTurn} on cities (${Math.max(0, t.ranged.cityPerTurn - (u.cityShots || 0))} left)` : shotsSpent(u) ? " (used)" : ""}, each costs 1 move` : "costs 1 move"}</dd>`;
-  if (t.intercepts) html += `<dt>Intercepts</dt><dd>${u.sentry || u.carriedBy || u.orders?.kind === "patrol" || cityAt(u.x, u.y)?.owner === 0 ? "On guard" : "Not on guard"}: fires first at enemy bombers attacking within ${CONFIG.interceptRange} tiles (in a city, on sentry, on patrol or on a carrier)</dd>`;
-  if (t.raids) html += `<dt>Raids</dt><dd>Bombing an empty enemy city sets its production back ${CONFIG.raidSetback} turns</dd>`;
-  if (t.cityAttack) html += `<dt>Cities</dt><dd>Attacks ${t.cityAttack === "ships" ? "ships docked in" : "units in"} an adjacent enemy city: one round per move</dd>`;
-  if (t.oneShotDefense) html += `<dt>Defense</dt><dd>Attackers get one shot${t.returnFireVs ? `; fires back once at ${t.returnFireVs === "air" ? "fighters" : t.returnFireVs + " units"}, never at anything else` : "; never fires back"}</dd>`;
-  if (t.fuel) html += `<dt>Fuel</dt><dd>${u.fuel}/${t.fuel}${home ? ` · home ${cheb(u, home)} away` : ""}${idleBurn(u) ? ` · <span style="color:var(--bad)">burns ${idleBurn(u)} if it ends the turn here</span>` : ""} · landing in a city ends its move</dd>`;
-  if (t.carries) html += `<dt>Cargo</dt><dd>${cargoUsed(u)}/${transportCap(u)} ${t.carries === "air" ? "aircraft" : "spaces"}${transportCap(u) < t.capacity ? ` (damaged, normally ${t.capacity})` : ""}${t.carries === "land" ? " · tanks use 2" : " · fighters only · refuels them"}</dd>`;
+  if (u.hp < t.hp) { const inCity = cityAt(u.x, u.y)?.owner === 0; html += `<dt class="ph-hide">Repair</dt><dd class="ph-hide">${inCity ? `+${CONFIG.cityRepair} hp next turn` : `rested ${Math.min(u.idle || 0, CONFIG.fieldRestTurns)}/${CONFIG.fieldRestTurns} turns${u.acted ? " (moved this turn)" : ""}`}</dd>`; }
+  html += `<dt class="ph-hide">Sight</dt><dd class="ph-hide">${UNIT_TYPES[u.type].sight ?? CONFIG.sight} tile${(UNIT_TYPES[u.type].sight ?? CONFIG.sight) > 1 ? "s" : ""}</dd>`;
+  if (t.ranged) html += `<dt class="ph-hide">Ranged</dt><dd class="ph-hide">Fires at adjacent ${[].concat(t.ranged.vs).join("/")} units${t.ranged.returnFire ? ` (${[].concat(t.ranged.returnFire).join("/")} units fire back once)` : ""} · ${t.ranged.dmg ?? t.str} dmg · ${t.ranged.endsTurn ? "ends its turn" : t.ranged.perTurn ? `${t.ranged.perTurn} per turn${t.ranged.cityPerTurn != null ? ` outside cities (${shotsSpent(u) ? "used" : "ready"}), ${t.ranged.cityPerTurn} on cities (${Math.max(0, t.ranged.cityPerTurn - (u.cityShots || 0))} left)` : shotsSpent(u) ? " (used)" : ""}, each costs 1 move` : "costs 1 move"}</dd>`;
+  if (t.intercepts) html += `<dt class="ph-hide">Intercepts</dt><dd class="ph-hide">${u.sentry || u.carriedBy || u.orders?.kind === "patrol" || cityAt(u.x, u.y)?.owner === 0 ? "On guard" : "Not on guard"}: fires first at enemy bombers attacking within ${CONFIG.interceptRange} tiles (in a city, on sentry, on patrol or on a carrier)</dd>`;
+  if (t.raids) html += `<dt class="ph-hide">Raids</dt><dd class="ph-hide">Bombing an empty enemy city sets its production back ${CONFIG.raidSetback} turns</dd>`;
+  if (t.cityAttack) html += `<dt class="ph-hide">Cities</dt><dd class="ph-hide">Attacks ${t.cityAttack === "ships" ? "ships docked in" : "units in"} an adjacent enemy city: one round per move</dd>`;
+  if (t.oneShotDefense) html += `<dt class="ph-hide">Defense</dt><dd class="ph-hide">Attackers get one shot${t.returnFireVs ? `; fires back once at ${t.returnFireVs === "air" ? "fighters" : t.returnFireVs + " units"}, never at anything else` : "; never fires back"}</dd>`;
+  if (t.fuel) html += `<dt>Fuel</dt><dd>${u.fuel}/${t.fuel}${home ? ` · home ${cheb(u, home)} away` : ""}${idleBurn(u) ? ` · <span style="color:var(--bad)">burns ${idleBurn(u)} if it ends the turn here</span>` : ""} <span class="ph-hide">· landing in a city ends its move</span></dd>`;
+  if (t.carries) html += `<dt class="ph-hide">Cargo</dt><dd class="ph-hide">${cargoUsed(u)}/${transportCap(u)} ${t.carries === "air" ? "aircraft" : "spaces"}${transportCap(u) < t.capacity ? ` (damaged, normally ${t.capacity})` : ""}${t.carries === "land" ? " · tanks use 2" : " · fighters only · refuels them"}</dd>`;
   html += `<dt>Status</dt><dd>${status}</dd></dl>`;
   const arrows = [["↖",-1,-1],["↑",0,-1],["↗",1,-1],["←",-1,0],["·",0,0],["→",1,0],["↙",-1,1],["↓",0,1],["↘",1,1]];
   html += `<div class="movepad"><div class="dpad">` + arrows.map(([s, dx, dy]) => dx || dy ? `<button class="btn${G.repeatArmed ? " on" : ""}" data-step="${dx},${dy}" aria-label="Move ${DIR_NAMES[dx + "," + dy]}">${s}</button>` : `<button class="btn" data-act="skip" aria-label="Skip">${s}</button>`).join("") + `</div>` +
@@ -2432,6 +2534,8 @@ function renderLog() {
   document.getElementById("log").innerHTML = G.log.slice(0, 30).map(l => `<div class="${l.cls}">T${l.turn} · ${l.msg.replace(/<b>/g, "<b>")}</div>`).join("") || `<div>Nothing yet.</div>`;
 }
 
+// Touch screens (iPad, phone) can't hover, so skip the hover hint there and say "Tap" instead of "Click".
+const touchOnly = typeof matchMedia === "function" && matchMedia("(hover: none)").matches;
 function updateStatus() {
   const s = document.getElementById("status");
   // Straight-line distance from the active unit, counted in moves (diagonal steps count as 1). Not a route.
@@ -2439,8 +2543,9 @@ function updateStatus() {
     if (!su) return ""; const d = cheb(su, { x, y }); if (!d) return "";
     return ` · ${d} tile${d === 1 ? "" : "s"} from your ${UNIT_TYPES[su.type].name}${UNIT_TYPES[su.type].fuel ? ` (fuel ${su.fuel})` : ""}`;
   };
-  if (G.gotoMode) { s.textContent = `${G.gotoMode === "patrol" ? "Click the far end of the patrol" : "Click the destination tile"}${G.hover ? dist(...G.hover) : ""}. Esc cancels.`; return; }
-  if (!G.hover) { s.textContent = "Hover a tile for details."; return; }
+  const tap = touchOnly ? "Tap" : "Click";
+  if (G.gotoMode) { s.textContent = `${G.gotoMode === "patrol" ? `${tap} the far end of the patrol` : `${tap} the destination tile`}${G.hover ? dist(...G.hover) : ""}.${touchOnly ? "" : " Esc cancels."}`; return; }
+  if (!G.hover) { s.textContent = touchOnly ? "" : "Hover a tile for details."; return; }
   const [x, y] = G.hover, i = idx(x, y);
   if (!G.seen[0][i]) { s.textContent = `${x},${y} · unexplored${dist(x, y)}`; return; }
   const parts = [`${x},${y}${dist(x, y)}`, G.terrain[i] ? "land" : "sea"];
@@ -2485,6 +2590,7 @@ canvas.addEventListener("mousemove", e => { const t = tileFromEvent(e); if (Stri
 canvas.addEventListener("mouseleave", () => { G.hover = null; render(); updateStatus(); });
 
 function act(name) {
+  if (name === "endturn") { requestEndTurn(); return; }
   const u = selUnit();
   if (name === "next" || name === "wait") {
     // Wait: send this unit to the back of the line for this turn instead of finishing it.
@@ -2552,7 +2658,7 @@ document.addEventListener("click", e => {
   else if (b.dataset.prod) {
     if (b.getAttribute("aria-disabled") === "true") { flash(`${UNIT_TYPES[b.dataset.prod].name}s can only be built in port cities.`); return; }
     const c = G.cities[G.cityPanel];
-    if (c && c.prod !== b.dataset.prod) { c.prod = b.dataset.prod; c.progress = 0; renderAll(); }
+    if (c && c.prod !== b.dataset.prod) requestProd(c, b.dataset.prod);
   }
 });
 
@@ -2564,6 +2670,11 @@ document.addEventListener("keydown", e => {
   if (!surrenderModal.hidden) { if (e.key === "Escape") { e.preventDefault(); answerSurrender(false); } else if (e.key === "Enter" && !e.target.closest("button")) e.preventDefault(); return; }
   if (!helpModal.hidden) { if (e.key === "Escape" || e.key === "?") { e.preventDefault(); helpModal.hidden = true; document.getElementById("helpBtn").focus(); } return; }
   if (e.key === "?" && !e.target.closest("input, textarea, select")) { e.preventDefault(); openHelp(); return; }
+  if (!prodConfirm.hidden) {
+    if (e.key === "Enter") { e.preventDefault(); closeProdConfirm(true); }
+    else if (e.key === "Escape") { e.preventDefault(); closeProdConfirm(false); }
+    return;
+  }
   if (!fuelConfirm.hidden) {
     if (e.key === "Enter") { e.preventDefault(); closeFuelConfirm(true); }
     else if (e.key === "Escape") { e.preventDefault(); closeFuelConfirm(false); }
@@ -2577,6 +2688,7 @@ document.addEventListener("keydown", e => {
   if (e.target.closest("input, textarea, select") || e.metaKey || e.ctrlKey || e.altKey || !G || G.over) return;
   const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
   if (k === "m") { e.preventDefault(); setMini(!miniOn); return; }
+  if (e.key === "+" || e.key === "=" || e.key === "-" || e.key === "_") { e.preventDefault(); setZoom(e.key === "+" || e.key === "="); return; }
   if (KEYDIRS[k]) {
     e.preventDefault(); const u = selUnit();
     if ((e.shiftKey || G.repeatArmed) && u) setDir(u, ...KEYDIRS[k]); else humanStep(...KEYDIRS[k]);
@@ -2608,6 +2720,24 @@ document.getElementById("endAnyway").addEventListener("click", () => { endConfir
 document.getElementById("endShow").addEventListener("click", closeEndConfirm);
 endConfirm.addEventListener("click", e => { if (e.target === endConfirm) closeEndConfirm(); });
 document.getElementById("endBtn").addEventListener("click", requestEndTurn);
+// ---- Menu (tablet/phone top bar): Save, Load, Help, New map, each just presses the matching hidden button.
+const menuBtn = document.getElementById("menuBtn"), menuList = document.getElementById("menuList");
+function setMenu(open) {
+  menuList.hidden = !open; menuBtn.setAttribute("aria-expanded", String(open));
+  if (open) menuList.querySelector("[role=menuitem]").focus();
+}
+menuBtn.addEventListener("click", e => { e.stopPropagation(); setMenu(menuList.hidden); });
+menuList.addEventListener("click", e => {
+  const b = e.target.closest("[data-menu]"); if (!b) return;
+  setMenu(false); document.getElementById(b.dataset.menu).click();
+});
+menuList.addEventListener("keydown", e => {
+  const items = [...menuList.querySelectorAll("[role=menuitem]")], i = items.indexOf(document.activeElement);
+  if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); e.stopPropagation(); items[(i + (e.key === "ArrowDown" ? 1 : items.length - 1)) % items.length].focus(); }
+  else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); setMenu(false); menuBtn.focus(); }
+  else if (e.key === "Enter" || e.key === " ") e.stopPropagation(); // let the focused item's own click happen, not End turn
+});
+document.addEventListener("click", e => { if (!menuList.hidden && !e.target.closest(".menuwrap")) setMenu(false); });
 document.getElementById("saveBtn").addEventListener("click", () => { if (G) saveToFile(); });
 const loadFile = document.getElementById("loadFile");
 document.getElementById("loadBtn").addEventListener("click", () => loadFile.click());
@@ -2626,8 +2756,34 @@ loadFile.addEventListener("change", () => {
 document.addEventListener("change", e => {
   const sel = e.target.closest("select[data-cityprod]"); if (!sel || !G) return;
   const c = G.cities[+sel.dataset.cityprod];
-  if (c && c.owner === 0 && c.prod !== sel.value) { c.prod = sel.value; c.progress = 0; G.cityPanel = c.id; renderAll(); }
+  if (c && c.owner === 0 && c.prod !== sel.value) { G.cityPanel = c.id; requestProd(c, sel.value); }
 });
+// Switching a city away from anything but an Army asks first: its progress, and its repeat discount once
+// something else gets built, are worth more than an army's.
+const prodConfirm = document.getElementById("prodConfirm");
+let prodPending = null;
+function setProd(c, k) { c.prod = k; c.progress = 0; renderAll(); }
+function requestProd(c, k) {
+  if (c.prod === "A") { setProd(c, k); return; }
+  const from = UNIT_TYPES[c.prod].name, to = UNIT_TYPES[k].name, done = c.progress || 0;
+  const disc = c.lastBuilt === c.prod; // it's currently getting the repeat discount on this unit
+  prodPending = { id: c.id, k };
+  document.getElementById("prodConfirmText").textContent =
+    `Switch ${c.name} from ${from} to ${to}?` +
+    (done ? ` The ${plural(done, "turn")} already spent on the ${from.toLowerCase()} will be lost.` : "") +
+    (disc ? ` Once ${k === "A" ? "an" : "a"} ${to.toLowerCase()} is built, its next ${from.toLowerCase()} costs the full ${UNIT_TYPES[c.prod].cost} turns again instead of ${buildCost(c, c.prod)}.` : "") +
+    ` ${k === "A" ? "An" : "A"} ${to.toLowerCase()} takes ${plural(buildCost(c, k), "turn")} here.`;
+  document.getElementById("prodGo").innerHTML = `Build ${to} <kbd>Enter</kbd>`;
+  prodConfirm.hidden = false; document.getElementById("prodGo").focus();
+}
+function closeProdConfirm(go) {
+  prodConfirm.hidden = true; const pnd = prodPending; prodPending = null;
+  const c = pnd && G.cities[pnd.id];
+  if (go && c && c.owner === 0) setProd(c, pnd.k); else renderAll(); // renderAll also puts a city-list dropdown back
+}
+document.getElementById("prodGo").addEventListener("click", () => closeProdConfirm(true));
+document.getElementById("prodCancel").addEventListener("click", () => closeProdConfirm(false));
+prodConfirm.addEventListener("click", e => { if (e.target === prodConfirm) closeProdConfirm(false); });
 const SIZE_KEY = "empire-map-size";
 function lastSize() { try { const k = localStorage.getItem(SIZE_KEY); return MAP_SIZES[k] ? k : "medium"; } catch (e) { return "medium"; } }
 const newMenu = document.getElementById("newMenu");
@@ -2744,6 +2900,11 @@ setInterval(() => { if (!G) return; blink = blink ? 0 : 1; render(); }, 420);
 sizeCanvas();
 if (!load()) newGame((Math.random() * 1e9) | 0, lastSize());
 miniBtn.addEventListener("click", () => setMini(!miniOn));
+document.getElementById("zoomBtn").addEventListener("click", () => setZoom(!zoomed));
+// Turning a phone sideways (or resizing a window across the phone size) changes the base zoom.
+phoneMQ?.addEventListener?.("change", () => setZoom(zoomed, false));
+phoneTallMQ?.addEventListener?.("change", () => setZoom(zoomed, false));
+updateZoomBtn();
 mapScroll.addEventListener("scroll", queueMini, { passive: true });
 mini.addEventListener("pointerdown", e => { e.preventDefault(); mini.setPointerCapture?.(e.pointerId); miniJump(e); });
 mini.addEventListener("pointermove", e => { if (e.buttons & 1) miniJump(e); });
