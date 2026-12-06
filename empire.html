@@ -352,6 +352,13 @@ details.guide code { color: var(--fg); }
           <div class="actions"><button class="btn" id="prodCancel">Cancel <kbd>Esc</kbd></button><button class="btn primary" id="prodGo">Build it <kbd>Enter</kbd></button></div>
         </div>
       </div>
+      <div class="modal" id="bombChoice" hidden role="dialog" aria-modal="true" aria-labelledby="bombChoiceTitle" aria-describedby="bombChoiceText">
+        <div class="card">
+          <h2 id="bombChoiceTitle">BOMBING RUN</h2>
+          <p id="bombChoiceText"></p>
+          <div class="actions"><button class="btn" id="bombCancel">Cancel <kbd>Esc</kbd></button><button class="btn" id="bombIndustry">Bomb industry <kbd>2</kbd></button><button class="btn primary" id="bombUnits">Bomb the units <kbd>1</kbd></button></div>
+        </div>
+      </div>
       <div class="modal" id="endConfirm" hidden role="alertdialog" aria-modal="true" aria-labelledby="endConfirmTitle" aria-describedby="endConfirmText">
         <div class="card">
           <h2 id="endConfirmTitle">END TURN?</h2>
@@ -371,7 +378,7 @@ details.guide code { color: var(--fg); }
         <div>On Large and Huge maps, drag the map or scroll to look around. It follows the selected unit; <kbd>F</kbd> centers on it. <kbd>M</kbd> shows the mini-map; click it to jump. <kbd>+</kbd> and <kbd>−</kbd> zoom the map in and out.</div>
         <div><kbd>←↑→↓</kbd> move · <kbd>Q</kbd><kbd>E</kbd><kbd>Z</kbd><kbd>C</kbd> diagonals · hold <kbd>Shift</kbd> to keep going that way every turn</div>
         <div><kbd>G</kbd> go to (then click) · <kbd>S</kbd> sentry · <kbd>W</kbd> wait (back of the line) · <kbd>Space</kbd> skip this turn · <kbd>H</kbd> send aircraft home · <kbd>X</kbd> explore (aircraft and ships) · <kbd>P</kbd> fighter patrol (then click the far end)</div>
-        <div><kbd>O</kbd> unload in your city · <kbd>L</kbd> load onto a transport (armies, tanks) or carrier (fighters) in the same city; fighters can also fly straight onto a carrier · <kbd>U</kbd> wake cargo</div>
+        <div><kbd>O</kbd> unload in your city · <kbd>L</kbd> load onto a transport (armies, tanks) or carrier (fighters, bombers) in the same city; aircraft can also fly straight onto a carrier · <kbd>U</kbd> wake cargo</div>
       </div>
     </aside>
     <div class="tip" id="tip" role="tooltip" hidden></div>
@@ -381,7 +388,7 @@ details.guide code { color: var(--fg); }
     <summary>How this code is organized (for modding)</summary>
     <div>
       <p>Everything lives in one script, split into labelled sections. Start with <code>MAP_SIZES</code> (the map sizes offered by New map), <code>CONFIG</code> (land fraction, city spacing, capture chance, repair and sight rules) and <code>UNIT_TYPES</code> (moves, hit points, strength, build time, fuel, capacity). Adding a unit type there makes it buildable automatically.</p>
-      <p>Rules are in <code>classify()</code> (what happens when a unit tries to enter a tile), <code>doMove()</code>, <code>combat()</code> and <code>startTurn()</code>. Map generation is <code>genMap()</code> and <code>placeCities()</code>. The computer opponent is <code>aiTurn()</code> with one function per unit role. It currently sees the whole map, which is the first thing to change for a fairer game.</p>
+      <p>Rules are in <code>classify()</code> (what happens when a unit tries to enter a tile), <code>doMove()</code>, <code>combat()</code> and <code>startTurn()</code>. Map generation is <code>genMap()</code> and <code>placeCities()</code>. The computer opponent is <code>aiTurn()</code> with one function per unit role. It plays by the same fog of war as you (it knows only what it has explored), checks the odds before attacking, and sails full transports with an escort. <code>AIOPT</code> switches its behaviours on and off; setting <code>G.cheat = {1: true}</code> in the console lets computer 1 see the whole map, for a harder game.</p>
       <p>Open the browser console and type <code>G</code> to inspect the live game state. The game autosaves at the start of each of your turns in this browser.</p>
     </div>
   </details>
@@ -402,7 +409,12 @@ const MAP_SIZES = {
 const CONFIG = {
   landFraction: 0.36,      // share of map that is land
   citySpacing: 3,          // min gap between cities (tiles)
-  captureChance: 0.5,      // chance an army takes a city
+  captureChance: 0.5,      // chance an army takes an empty neutral city
+  captureEnemyChance: 0.75, // chance an army takes an empty enemy city
+  captureKeeps: 0.5,       // a captured enemy city keeps building the same unit, with this share of its progress
+  siegeAdjacent: 4,        // a city with enemy land units or ships on this many of its neighbouring tiles is besieged: no repairs inside
+  dockedReturnFire: 1,
+  fortify: true,           // land units that sit a full turn in their own city dig in: the first shot when attacked     // ships docked in a city fire back for at most this much (subs in port don't fire back)
   sight: 1,                // vision radius of units and cities
   repeatDiscount: 1 / 6,   // building the same unit again in a city takes this much less time
   cityRepair: 2,           // hp regained per turn in your own city
@@ -426,7 +438,9 @@ const CONFIG = {
 // cityAttack: can attack an adjacent enemy city; each attack (1 move) is ONE round against the strongest
 //   unit inside. "all" = any unit there, "ships" = docked ships only.
 // carries: domain of units it can hold ("land" | "air"), with capacity and capLossPerHp.
-// noCarrier: can't land on carriers (refuels only in cities). noAttack: can't start fights. refuels: fuel-using units aboard are refuelled like in a city.
+// noCarrier: can't land on carriers (refuels only in cities). size also counts on carriers (bombers take 2).
+// maxAboard: most of each type it will carry, e.g. { H: 2 }.
+// airWing: when a ship attacks it, one fighter aboard launches and fires first (50% for dmg), once per enemy turn. noAttack: can't start fights. refuels: fuel-using units aboard are refuelled like in a city.
 // ranged: one shot (50% to hit, no return fire) at an adjacent unit of domain `vs`
 //   ("land", "sea", or "ground" = any non-air unit on a land tile, cities included; may be a list).
 //   returnFire: target kinds that get one shot back if they survive. perTurn: max shots per turn (it can still move).
@@ -434,18 +448,26 @@ const CONFIG = {
 //   cityPerTurn: separate limit for strikes on enemy cities (they don't use up perTurn; each costs 1 move).
 // intercepts: on guard (in its own city, on sentry, or aboard a carrier) it fires first at enemy
 //   "interceptable" units attacking within CONFIG.interceptRange tiles; a survivor fires back once.
-// raids: bombing an undefended enemy city sets its production back CONFIG.raidSetback turns.
+// raids: can bomb an enemy city's industry (the only choice on an empty city; on an occupied one, instead of
+//   the units): sets its production back CONFIG.raidSetback turns. Uses a city strike either way.
 // oneShotDefense: anything attacking it gets a single shot. returnFireVs: if it survives, it fires back once
 //   at attackers of this domain (bombers answer fighters); everyone else gets no return fire.
 //   dmg defaults to the unit's damage; endsTurn: true uses up all remaining moves.
+// cityAssault: attacking units inside an enemy city, it does `dmg` per hit instead of its usual damage;
+//   `first` lists unit types it goes after before anything else (in that order), then strongest to weakest.
+// airDefense: fires back this hard at aircraft attacking it (anti-aircraft guns), wherever it is.
+// repairs: aircraft aboard repair CONFIG.cityRepair hp a turn, as in a city.
+// garrisonFire: standing in its own city, it can fire on an adjacent enemy: a one-round exchange, it shoots
+//   first (50%) and a survivor fires back once. `air` = damage against fighters, `sea` = damage against ships;
+//   `quiet` = ship types that can't fire back.
 const UNIT_TYPES = {
-  A: { name: "Army",       domain: "land", moves: 1, hp: 1,  str: 1, cost: 6, captures: true },
-  K: { name: "Tank",       domain: "land", moves: 2, hp: 2,  str: 2, cost: 12, size: 2, ranged: { vs: "sea", dmg: 1, endsTurn: true } },
-  F: { name: "Fighter",    domain: "air",  moves: 5, hp: 2,  str: 1, cost: 12, fuel: 20, sight: 2, detects: true, intercepts: true },
-  H: { name: "Bomber",     domain: "air",  moves: 4, hp: 1,  str: 2, cost: 18, fuel: 32, sight: 2, noCarrier: true, noAttack: true, oneShotDefense: true, returnFireVs: "air", ranged: { vs: ["ground", "sea"], returnFire: "sea", perTurn: 1, cityPerTurn: 2, parkedAir: true }, raids: true, interceptable: true },
+  A: { name: "Army",       domain: "land", moves: 1, hp: 1,  str: 1, cost: 6, captures: true, cityAssault: { dmg: 2 }, garrisonFire: { air: 2, sea: 1, quiet: ["S", "T"] } },
+  K: { name: "Tank",       domain: "land", moves: 2, hp: 2,  str: 2, cost: 12, size: 2, ranged: { vs: "sea", dmg: 1, endsTurn: true }, garrisonFire: { air: 2 } },
+  F: { name: "Fighter",    domain: "air",  moves: 5, hp: 2,  str: 1, cost: 12, fuel: 20, sight: 2, detects: true, intercepts: true, cityAssault: { dmg: 2, first: ["F", "H"] } },
+  H: { name: "Bomber",     domain: "air",  moves: 4, hp: 1,  str: 2, cost: 18, fuel: 32, sight: 2, size: 2, noAttack: true, oneShotDefense: true, returnFireVs: "air", ranged: { vs: ["ground", "sea"], returnFire: "sea", perTurn: 1, cityPerTurn: 2, parkedAir: true }, raids: true, interceptable: true },
   D: { name: "Destroyer",  domain: "sea",  moves: 3, hp: 3,  str: 1, cost: 24, sight: 2, detects: true },
   T: { name: "Transport",  domain: "sea",  moves: 2, hp: 3,  str: 1, cost: 36, carries: "land", capacity: 6, capLossPerHp: 2, noAttack: true },
-  C: { name: "Carrier",    domain: "sea",  moves: 2, hp: 6,  str: 1, cost: 60, carries: "air",  capacity: 6, capLossPerHp: 1, noAttack: true, refuels: true },
+  C: { name: "Carrier",    domain: "sea",  moves: 2, hp: 6,  str: 1, cost: 60, carries: "air",  capacity: 6, capLossPerHp: 1, noAttack: true, refuels: true, repairs: true, airDefense: 2, maxAboard: { H: 2 }, airWing: { dmg: 2 } },
   S: { name: "Submarine",  domain: "sea",  moves: 2, hp: 2,  str: 3, cost: 30, stealth: true, cityAttack: "ships" },
   R: { name: "Cruiser",    domain: "sea",  moves: 2, hp: 8,  str: 2, cost: 54, cityAttack: "all" },
   B: { name: "Battleship", domain: "sea",  moves: 2, hp: 12, str: 2, cost: 75, ranged: { vs: "land" }, cityAttack: "all" },
@@ -474,7 +496,11 @@ function cargoUsed(t) { return t.cargo.reduce((n, id) => { const c = unitById(id
 function transportCap(t) { const T = UNIT_TYPES[t.type]; return Math.max(0, (T.capacity || 0) - (T.capLossPerHp ?? CONFIG.cargoLossPerHp) * (T.hp - t.hp)); }
 function hasRoom(t, u) { return cargoUsed(t) + cargoSize(u.type) <= transportCap(t); }
 // Can friendly unit c take u aboard? (transports carry land units, carriers carry air units)
-function canCarry(c, u) { return !!c && c.owner === u.owner && !UNIT_TYPES[u.type].noCarrier && UNIT_TYPES[c.type].carries === UNIT_TYPES[u.type].domain && hasRoom(c, u); }
+function canCarry(c, u) {
+  if (!c || c.owner !== u.owner || UNIT_TYPES[u.type].noCarrier || UNIT_TYPES[c.type].carries !== UNIT_TYPES[u.type].domain || !hasRoom(c, u)) return false;
+  const cap = UNIT_TYPES[c.type].maxAboard?.[u.type];
+  return cap == null || c.cargo.filter(id => unitById(id)?.type === u.type && id !== u.id).length < cap;
+}
 function unload(u) {
   const tr = unitById(u.carriedBy); if (tr) tr.cargo = tr.cargo.filter(id => id !== u.id);
   u.carriedBy = null; u.sentry = false; u.skip = false;
@@ -719,7 +745,7 @@ function newGame(seed, sizeKey = "medium", custom = null) {
   G = {
     seed, size: sizeKey, custom: sizeKey === "custom" ? custom : null, nPlayers: 1 + (sizeKey === "custom" && custom?.ai ? custom.ai : 1), W, H, turn: 1, terrain: m.terrain, continent: m.continent, contSize: m.contSize,
     cities: placeCities(rng, m.terrain, size.cities), units: [], nextId: 1,
-    seen: [new Uint8Array(N), new Uint8Array(N)], known: [{}, {}],
+    seen: Array.from({ length: 4 }, () => new Uint8Array(N)), known: [{}, {}, {}, {}],
     sel: null, cityPanel: null, gotoMode: false, hover: null, log: [], over: null,
   };
   buildIndex();
@@ -827,6 +853,16 @@ function classify(u, x, y) {
   const here = unitsAt(x, y);
   const enemy = here.filter(o => o.owner !== u.owner);
   if (enemy.length) {
+    // Garrison fire: a unit standing in its own city shoots at an adjacent enemy fighter or ship (not into cities).
+    const gf = t.garrisonFire;
+    if (gf && !city && !u.carriedBy && cityAt(u.x, u.y)?.owner === u.owner) {
+      const pool = enemy.filter(o => !hiddenFrom(o, u.owner) && ((UNIT_TYPES[o.type].domain === "air" && !UNIT_TYPES[o.type].oneShotDefense && gf.air) || (UNIT_TYPES[o.type].domain === "sea" && gf.sea)));
+      if (pool.length) {
+        const target = pool.reduce((a, b) => (b.hp * UNIT_TYPES[b.type].str > a.hp * UNIT_TYPES[a.type].str ? b : a));
+        const air = UNIT_TYPES[target.type].domain === "air";
+        return { kind: "volley", target, dmg: air ? gf.air : gf.sea, returnFire: !(gf.quiet || []).includes(target.type) };
+      }
+    }
     if (city && t.cityAttack && !u.carriedBy) {
       // Ships attacking a city: one round per move against the strongest unit they're allowed to hit.
       const pool = enemy.filter(o => !hiddenFrom(o, u.owner) && (t.cityAttack === "all" || UNIT_TYPES[o.type].domain === "sea"));
@@ -845,8 +881,13 @@ function classify(u, x, y) {
     if (t.domain === "sea" && G.terrain[i] === 1) return null;
     if (enemy.every(o => hiddenFrom(o, u.owner))) return { kind: "bump", target: enemy[0] };
     if (t.noAttack) return null;
-    const target = enemy.reduce((a, b) => (b.hp * UNIT_TYPES[b.type].str > a.hp * UNIT_TYPES[a.type].str ? b : a));
-    return { kind: "attack", target };
+    const strongest = list => list.reduce((a, b) => (b.hp * UNIT_TYPES[b.type].str > a.hp * UNIT_TYPES[a.type].str ? b : a));
+    const ca = city && city.owner !== u.owner ? t.cityAssault : null;
+    if (ca) { // assaulting a city: go after the listed types first, and hit harder
+      for (const k of ca.first || []) { const these = enemy.filter(o => o.type === k); if (these.length) return { kind: "attack", target: strongest(these), dmg: ca.dmg }; }
+      return { kind: "attack", target: strongest(enemy), dmg: ca.dmg };
+    }
+    return { kind: "attack", target: strongest(enemy) };
   }
   if (city && city.owner !== u.owner && city.owner !== -1 && t.raids && !cityShotsSpent(u)) return { kind: "raid", city };
   if (city && city.owner !== u.owner) return UNIT_TYPES[u.type].captures ? { kind: "capture", city } : null;
@@ -869,9 +910,14 @@ function board(u, tr) {
   if (u.owner === 0) u.sentry = true;
 }
 
-function doMove(u, x, y) {
-  const a = classify(u, x, y);
+// opt.industry: a bomber striking an occupied enemy city hits its industry instead of the units inside.
+function doMove(u, x, y, opt = {}) {
+  let a = classify(u, x, y);
   if (!a || u.moves <= 0) return false;
+  if (a.kind === "shot" && UNIT_TYPES[u.type].raids && cityAt(x, y) && cityAt(x, y).owner >= 0) {
+    const industry = opt.industry ?? (u.owner !== 0 && aiPrefersIndustry(u, a));
+    if (industry) a = { kind: "raid", city: cityAt(x, y) };
+  }
   u.moves--; u.acted = true;
   if (UNIT_TYPES[u.type].fuel) u.fuel--;
   const mine = u.owner === 0;
@@ -880,9 +926,23 @@ function doMove(u, x, y) {
     if (UNIT_TYPES[u.type].stealth) u.revealed = true;
     const td = UNIT_TYPES[a.target.type];
     if (td.oneShotDefense) {
-      shoot(u, a.target, UNIT_TYPES[u.type].str);
+      shoot(u, a.target, a.dmg ?? UNIT_TYPES[u.type].str);
       if (!a.target.dead && !u.dead && td.returnFireVs === UNIT_TYPES[u.type].domain) shoot(a.target, u, td.str);
-    } else combat(u, a.target, ambush);
+    } else {
+      const d = a.target;
+      if (fortReady(d, u)) { // dug-in defender fires first (once per city per enemy turn)
+        cityAt(d.x, d.y).fortUsed = fortKey(u);
+        if (u.owner === 0) log(`The enemy ${UNIT_TYPES[d.type].name.toLowerCase()} is dug in and fires first.`);
+        else if (d.owner === 0) log(`Your fortified <b>${UNIT_TYPES[d.type].name}</b> fires first.`);
+        shoot(d, u, defStr(d));
+      }
+      if (!ambush) airWingStrike(d, u); // a seen attacker meets the carrier's air wing first
+      if (!u.dead && !d.dead) combat(u, d, ambush, a.dmg);
+    }
+  } else if (a.kind === "volley") {
+    // Garrison fire: one shot from the city, and one shot back if the target survives (and can fire).
+    shoot(u, a.target, a.dmg);
+    if (!a.target.dead && !u.dead && a.returnFire) shoot(a.target, u, UNIT_TYPES[a.target.type].str);
   } else if (a.kind === "shot") {
     if (a.endsTurn) u.moves = 0;
     if (UNIT_TYPES[u.type].ranged.cityPerTurn != null && cityAt(x, y)) u.cityShots = (u.cityShots || 0) + 1;
@@ -890,13 +950,14 @@ function doMove(u, x, y) {
     if (UNIT_TYPES[u.type].interceptable) intercept(u, x, y, a.target.owner); // defending fighters fire first
     if (!u.dead) {
       shoot(u, a.target, a.dmg);
-      if (a.returnFire && !a.target.dead) shoot(a.target, u, UNIT_TYPES[a.target.type].str); // one shot back, then it's over
+      if (a.returnFire && !a.target.dead) shoot(a.target, u, defStr(a.target, u)); // one shot back, then it's over
     }
   } else if (a.kind === "round") {
     if (UNIT_TYPES[u.type].stealth) u.revealed = true;
-    fightRound(u, a.target, cityAt(x, y));
+    airWingStrike(a.target, u);
+    if (!u.dead) fightRound(u, a.target, cityAt(x, y));
   } else if (a.kind === "raid") {
-    // Bombing an empty enemy city knocks CONFIG.raidSetback turns off its production.
+    // Bombing a city's industry (always, on an empty city; by choice, on an occupied one) knocks CONFIG.raidSetback turns off its production.
     if (UNIT_TYPES[u.type].ranged?.cityPerTurn != null) u.cityShots = (u.cityShots || 0) + 1; else u.shots = (u.shots || 0) + 1;
     if (UNIT_TYPES[u.type].interceptable) intercept(u, x, y, a.city.owner);
     const c = a.city, was = c.progress, what = UNIT_TYPES[c.prod].name;
@@ -915,10 +976,12 @@ function doMove(u, x, y) {
     else if (a.target.owner === 0) log(`An enemy ${UNIT_TYPES[u.type].name} ran into your hidden Submarine at ${x},${y}.`, "bad");
   } else if (a.kind === "capture") {
     const c = a.city, prev = c.owner;
-    if (Math.random() < CONFIG.captureChance) {
-      c.owner = u.owner; c.prod = "A"; c.progress = 0; c.lastBuilt = null;
+    if (Math.random() < (prev >= 0 ? CONFIG.captureEnemyChance : CONFIG.captureChance)) {
+      // An enemy city keeps building the same unit with part of its progress; a neutral one starts on Armies.
+      if (prev >= 0) c.progress = Math.floor((c.progress || 0) * CONFIG.captureKeeps); else { c.prod = "A"; c.progress = 0; }
+      c.owner = u.owner; c.lastBuilt = null;
       stats(u.owner).captured++; if (prev >= 0) stats(prev).citiesLost++;
-      if (mine) { log(`Captured <b>${c.name}</b>. Choose what it builds.`, "good"); G.cityPanel = c.id; }
+      if (mine) { log(`Captured <b>${c.name}</b>.${prev >= 0 ? ` Its ${UNIT_TYPES[c.prod].name.toLowerCase()} is ${c.progress}/${buildCost(c)} done.` : ""} Choose what it builds.`, "good"); G.cityPanel = c.id; }
       else if (prev === 0) log(`The enemy took <b>${c.name}</b>!`, "bad");
     } else if (mine) log(`Your army was repulsed at <b>${c.name}</b>.`, "bad");
     { // city assault record
@@ -929,9 +992,9 @@ function doMove(u, x, y) {
     kill(u, null, c.owner === u.owner); // a successful capture uses the army up; a failed one loses it
   } else {
     if (u.carriedBy) { const tr = unitById(u.carriedBy); if (tr) tr.cargo = tr.cargo.filter(id => id !== u.id); u.carriedBy = null; }
-    if (a.kind === "board") { board(u, a.transport); }
+    if (a.kind === "board") { board(u, a.transport); u.stirred = true; }
     else {
-      u.x = x; u.y = y;
+      u.x = x; u.y = y; u.stirred = true;
       for (const cid of u.cargo) { const c = unitById(cid); if (c) { c.x = x; c.y = y; c.acted = true; } }
       const city = cityAt(x, y);
       if (UNIT_TYPES[u.type].fuel && city && city.owner === u.owner) { u.fuel = UNIT_TYPES[u.type].fuel; }
@@ -946,13 +1009,20 @@ function doMove(u, x, y) {
   return true;
 }
 
+// How hard a defender hits back. Ships docked in a city are tied up: at most CONFIG.dockedReturnFire, and a sub in port can't fire back.
+function defStr(d, att = null) {
+  const td = UNIT_TYPES[d.type];
+  if (att && td.airDefense && UNIT_TYPES[att.type].domain === "air") return td.airDefense; // anti-aircraft fire, docked or not
+  if (td.domain === "sea" && !d.carriedBy && G.cityIdx.has(idx(d.x, d.y))) return td.stealth ? 0 : Math.min(td.str, CONFIG.dockedReturnFire);
+  return td.str;
+}
 // One round of combat (ships attacking a city): 50% the attacker hits, otherwise the defender hits back.
 function fightRound(att, def, city) {
-  const ta = UNIT_TYPES[att.type], td = UNIT_TYPES[def.type];
-  const defFires = !td.oneShotDefense || td.returnFireVs === ta.domain; // bombers only answer fighters
+  const ta = UNIT_TYPES[att.type], td = UNIT_TYPES[def.type], dStr = defStr(def, att);
+  const defFires = (!td.oneShotDefense || td.returnFireVs === ta.domain) && dStr > 0; // bombers only answer fighters
   let res;
   if (Math.random() < 0.5) { def.hp -= ta.str; res = def.hp <= 0 ? `destroyed the ${td.name}` : `hit the ${td.name} (${def.hp}/${td.hp} hp left)`; }
-  else if (defFires) { att.hp -= td.str; res = att.hp <= 0 ? `the ${td.name} sank it` : `the ${td.name} hit back (${att.hp}/${ta.hp} hp left)`; }
+  else if (defFires) { att.hp -= dStr; res = att.hp <= 0 ? `the ${td.name} sank it` : `the ${td.name} hit back (${att.hp}/${ta.hp} hp left)`; }
   else res = "missed";
   const where = city ? ` in ${city.name}` : "";
   if (att.owner === 0) log(`Your ${ta.name} attacked${where}: ${res}.`, def.hp <= 0 ? "good" : att.hp <= 0 ? "bad" : "");
@@ -990,11 +1060,11 @@ function shoot(att, def, dmg) {
   if (def.hp <= 0) kill(def, att.owner); else if (hit && def.cargo.length) enforceCargo(def, att.owner);
 }
 
-function combat(att, def, ambush = false) {
-  const ta = UNIT_TYPES[att.type], td = UNIT_TYPES[def.type];
+function combat(att, def, ambush = false, attDmg = null) {
+  const ta = UNIT_TYPES[att.type], td = UNIT_TYPES[def.type], aStr = attDmg ?? ta.str, dStr = defStr(def, att);
   // Ambush: one free shot. A hit gets no return fire and ends the engagement; a miss leads to a normal fight.
   if (ambush && Math.random() < 0.5) {
-    def.hp -= ta.str;
+    def.hp -= aStr;
     if (def.hp > 0) {
       if (att.owner === 0) log(`Your <b>Submarine</b> ambushed an enemy ${td.name} (${def.hp}/${td.hp} hp left) without return fire.`, "good");
       else if (def.owner === 0) log(`A hidden enemy submarine hit your <b>${td.name}</b> (${def.hp}/${td.hp} hp left).`, "bad");
@@ -1003,7 +1073,7 @@ function combat(att, def, ambush = false) {
     }
   }
   while (att.hp > 0 && def.hp > 0) {
-    if (Math.random() < 0.5) def.hp -= ta.str; else att.hp -= td.str;
+    if (Math.random() < 0.5) def.hp -= aStr; else att.hp -= dStr; // a sub in port (dStr 0) can't hurt its attacker
   }
   const win = att.hp > 0 ? att : def, lose = win === att ? def : att;
   if (att.owner === 0 || def.owner === 0) {
@@ -1014,7 +1084,45 @@ function combat(att, def, ambush = false) {
   if (win.cargo.length) enforceCargo(win, lose.owner);
 }
 
+// Fortified: an army or tank that has sat in its own city since the start of its owner's last turn without
+// moving. Attacked in a normal fight, it fires one free shot first (like an ambush), then the fight goes on.
+// Only the first fight in a city each enemy turn gets that shot (see fortReady).
+function fortified(u) {
+  return CONFIG.fortify && isLand(u.type) && !u.carriedBy && !u.stirred && u.px === u.x && u.py === u.y && cityAt(u.x, u.y)?.owner === u.owner;
+}
+// Only one dug-in defender per city gets the first shot each enemy turn (each attacking empire gets one fight against it).
+const fortKey = att => `${G.turn}:${att.owner}`;
+function fortReady(d, att) { const c = cityAt(d.x, d.y); return fortified(d) && !!c && c.fortUsed !== fortKey(att); }
+// Air wing: a fighter aboard a carrier launches against an attacking ship (seen, not an ambush), once per enemy turn.
+function airWingFighter(d, att) {
+  const w = UNIT_TYPES[d.type].airWing;
+  if (!w || UNIT_TYPES[att.type].domain !== "sea" || d.airWingUsed === fortKey(att)) return null;
+  return d.cargo.map(unitById).find(f => f && UNIT_TYPES[f.type].intercepts) || null;
+}
+function airWingStrike(d, att) {
+  const f = airWingFighter(d, att); if (!f) return;
+  d.airWingUsed = fortKey(att);
+  if (d.owner === 0) log(`A <b>Fighter</b> launched from your carrier to meet the attacking ${UNIT_TYPES[att.type].name.toLowerCase()}.`);
+  else if (att.owner === 0) log(`A fighter launched from the enemy carrier and dived on your ${UNIT_TYPES[att.type].name}.`);
+  shoot(f, att, UNIT_TYPES[d.type].airWing.dmg);
+}
+// Besieged: enemy land units or ships on at least CONFIG.siegeAdjacent of the city's neighbouring tiles. Nothing repairs inside.
+function besieged(c) {
+  let n = 0;
+  for (const [dx, dy] of DIRS) {
+    const x = c.x + dx, y = c.y + dy; if (!inb(x, y)) continue;
+    if (unitsAt(x, y).some(o => o.owner !== c.owner && UNIT_TYPES[o.type].domain !== "air")) n++;
+  }
+  return n >= CONFIG.siegeAdjacent;
+}
 function startTurn(p) {
+  if (p === 0) for (const c of G.cities) { // tell the player when a siege starts or lifts
+    if (c.owner !== 0) { c.sieged = false; continue; }
+    const s = besieged(c);
+    if (s && !c.sieged) log(`<b>${c.name}</b> is under siege: units inside can't repair until the enemy is driven off.`, "bad");
+    else if (!s && c.sieged) log(`The siege of <b>${c.name}</b> is broken.`, "good");
+    c.sieged = s;
+  }
   for (const c of G.cities) {
     if (c.owner !== p) continue;
     c.progress++;
@@ -1026,11 +1134,14 @@ function startTurn(p) {
   for (const u of G.units) {
     if (u.owner !== p) continue;
     const t = UNIT_TYPES[u.type]; u.skip = false; u.waitSeq = 0; u.shots = 0; u.cityShots = 0;
+    u.px = u.x; u.py = u.y; u.stirred = false; // for fortifying: where it starts the turn, and whether it moves
     u.idle = u.acted ? 0 : (u.idle || 0) + 1; u.acted = false;
-    const city = cityAt(u.x, u.y);
-    if (city && city.owner === p) { u.hp = Math.min(t.hp, u.hp + CONFIG.cityRepair); if (t.fuel) u.fuel = t.fuel; }
-    if (t.fuel && u.carriedBy && UNIT_TYPES[unitById(u.carriedBy)?.type]?.refuels) u.fuel = t.fuel;
-    else if (u.hp < t.hp && u.idle >= CONFIG.fieldRestTurns) { u.hp = Math.min(t.hp, u.hp + CONFIG.fieldRepair); u.idle = 0; }
+    const city = cityAt(u.x, u.y), sieged = city && city.owner === p && besieged(city);
+    if (city && city.owner === p) { if (!sieged) u.hp = Math.min(t.hp, u.hp + CONFIG.cityRepair); if (t.fuel) u.fuel = t.fuel; }
+    const deck = u.carriedBy ? UNIT_TYPES[unitById(u.carriedBy)?.type] : null;
+    if (deck?.repairs) u.hp = Math.min(t.hp, u.hp + CONFIG.cityRepair); // repaired aboard, like in a city
+    if (t.fuel && deck?.refuels) u.fuel = t.fuel;
+    else if (!sieged && u.hp < t.hp && u.idle >= CONFIG.fieldRestTurns) { u.hp = Math.min(t.hp, u.hp + CONFIG.fieldRepair); u.idle = 0; }
     u.moves = maxMoves(u);
   }
 }
@@ -1065,12 +1176,14 @@ function checkOver() {
 // =====================================================================
 // PATHFINDING (A*)
 // =====================================================================
+// Everyone plans with what they know: unexplored tiles are assumed passable, and cities have the owner last seen.
+// (G.cheat[p] = true gives a computer player the full map; only used to compare against the old opponent.)
 function passable(u, i) {
-  const human = PLAYERS[u.owner].human;
-  if (human && !G.seen[u.owner][i]) return true; // optimistic through unexplored tiles
+  const fair = !G.cheat?.[u.owner];
+  if (fair && !G.seen[u.owner][i]) return true; // optimistic through unexplored tiles
   const city = G.cityIdx.get(i), d = UNIT_TYPES[u.type].domain;
   if (city) {
-    const owner = human ? G.known[u.owner][city.id] : city.owner;
+    const owner = fair ? G.known[u.owner][city.id] : city.owner;
     if (owner !== u.owner) return false;
     return d === "sea" ? isCoastal(i) : true;
   }
@@ -1096,7 +1209,7 @@ function findPath(u, tx, ty) {
       if (cur === start) {
         const a = classify(u, nx, ny);
         if (!a) continue;
-        if (ni !== goal && (a.kind === "attack" || a.kind === "capture" || a.kind === "shot" || a.kind === "raid" || a.kind === "round")) continue;
+        if (ni !== goal && (a.kind === "attack" || a.kind === "capture" || a.kind === "shot" || a.kind === "raid" || a.kind === "round" || a.kind === "volley")) continue;
       } else if (ni !== goal && !passable(u, ni)) continue;
       // Every step costs 1; a tiny extra on diagonals makes equally short routes prefer straight lines
       // (no zig-zags), without ever making a route longer.
@@ -1115,16 +1228,16 @@ function findPath(u, tx, ty) {
 // the target's landmass. You still steer the transport.
 // ---- Explore orders (aircraft and ships): head for the nearest spot that would reveal unexplored tiles.
 // How many unexplored tiles a unit with sight r would reveal from (x, y).
-function unknownAround(x, y, r) {
+function unknownAround(x, y, r, p = 0) {
   let n = 0;
-  for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) { const nx = x + dx, ny = y + dy; if (inb(nx, ny) && !G.seen[0][idx(nx, ny)]) n++; }
+  for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) { const nx = x + dx, ny = y + dy; if (inb(nx, ny) && !G.seen[p][idx(nx, ny)]) n++; }
   return n;
 }
 // Can an exploring unit pass through tile i? Aircraft avoid cities (landing ends the flight); ships stay on known water and own ports.
 function exploreOpen(u, i, air) {
   const city = G.cityIdx.get(i);
   if (air) { if (city) return false; }
-  else if (!G.seen[0][i]) return false;
+  else if (!G.seen[u.owner][i]) return false;
   else if (city) { if (city.owner !== u.owner || !isCoastal(i)) return false; }
   else if (G.terrain[i] !== 0) return false;
   if (!city && unitsAt(i % W, (i / W) | 0).some(o => o !== u && (o.owner === u.owner || !hiddenFrom(o, u.owner)))) return false;
@@ -1134,13 +1247,23 @@ function exploreOpen(u, i, air) {
 function exploreStep(u, air) {
   const r = sightOf(u), start = idx(u.x, u.y);
   const bases = air ? [...G.cities.filter(c => c.owner === u.owner), ...G.units.filter(c => UNIT_TYPES[c.type].refuels && (c.id === u.carriedBy || canCarry(c, u)))] : [];
-  const baseDist = (x, y) => { let m = 1e9; for (const b of bases) m = Math.min(m, Math.max(Math.abs(b.x - x), Math.abs(b.y - y))); return m; };
+  // Distance from every tile to the nearest base, in one sweep (diagonal steps count 1, like flying).
+  let bfield = null;
+  if (air) {
+    bfield = new Int16Array(N).fill(-1); const bq = [];
+    for (const b of bases) { const i = idx(b.x, b.y); if (bfield[i] < 0) { bfield[i] = 0; bq.push(i); } }
+    for (let h = 0; h < bq.length; h++) {
+      const i = bq[h], x = i % W, y = (i / W) | 0;
+      for (const [dx, dy] of DIRS) { const nx = x + dx, ny = y + dy; if (!inb(nx, ny)) continue; const j = idx(nx, ny); if (bfield[j] < 0) { bfield[j] = bfield[i] + 1; bq.push(j); } }
+    }
+  }
+  const baseDist = (x, y) => { const v = bfield[idx(x, y)]; return v < 0 ? 1e9 : v; };
   const dist = new Int16Array(N).fill(-1), prev = new Int32Array(N).fill(-1), q = [start]; dist[start] = 0;
   let best = -1, bestScore = -Infinity;
   for (let h = 0; h < q.length; h++) {
     const i = q[h], x = i % W, y = (i / W) | 0, d = dist[i];
     if (i !== start && (!air || d + baseDist(x, y) <= u.fuel - 1)) {
-      const k = unknownAround(x, y, r);
+      const k = unknownAround(x, y, r, u.owner);
       if (k) { const score = 2 * k - d; if (score > bestScore) { bestScore = score; best = i; } }
     }
     if (air && d >= u.fuel) continue;
@@ -1289,6 +1412,9 @@ function executeOrders(u) {
     if (!p || !p.length) { u.orders = null; if (u.owner === 0) log(`No route for your ${name}.`); break; }
     const [nx, ny] = p[0], a = classify(u, nx, ny);
     if (!a) { u.orders = null; break; }
+    if (u.owner === 0 && a.kind === "shot" && UNIT_TYPES[u.type].raids && cityAt(nx, ny)?.owner >= 0) {
+      u.orders = null; log(`Your <b>Bomber</b> reached ${cityAt(nx, ny).name}. Step into it to bomb its units or its industry.`); break;
+    }
     doMove(u, nx, ny);
     if (a.kind === "board" && overseas) { u.orders = o; u.sentry = false; if (u.owner === 0) log(`Your ${name} boarded a transport and will go ashore near ${o.x},${o.y}.`); break; }
     if (a.kind !== "move" || u.carriedBy) u.orders = null;
@@ -1328,32 +1454,148 @@ function gotoHalt(u) {
 // =====================================================================
 // COMPUTER OPPONENT
 // =====================================================================
-let AI = 1; // the computer player whose turn is running; the AI code works for whichever one it is
-let aiTargets = new Set(); // continents that still hold non-AI cities
-let aiLand = {};           // our land units per continent this turn
+// The computer plays by the same fog of war as you. It knows only what its own units and cities can
+// see right now, plus what it has seen before: explored terrain and each city's owner when last seen.
+// (G.cheat[p] = true gives a computer player the whole map; that's only used to test against the old opponent.)
+let AI = 1;                // the computer player whose turn is running; the AI code works for whichever one it is
+let aiTargets = new Set(); // known landmasses that hold cities it doesn't own
+let aiWild = new Set();    // known landmasses with unexplored edges (worth scouting or landing on)
+let aiLand = {};           // its land units per known landmass this turn
+let aiVis = null;          // tiles it can see right now
+let kcont = null;          // its map of landmasses: labels over land it has explored (-1 = unexplored or sea)
+let aiFoeByLand = new Map(); // known cities it doesn't own, grouped by landmass (worked out once per turn)
+let aiArmyPos = [];          // where its armies stood at the start of the turn
+
+const aiCheat = () => !!G.cheat?.[AI];
+// Behaviour switches (kept so each one can be tested on its own).
+const AIOPT = { odds: true, fullLoads: true, escorts: true, scout: true, sticky: true, scouts: 1, wildArmies: false, wildUnits: 4, exScore: true, seaScout: false };
+const aiSeen = i => aiCheat() || !!G.seen[AI][i];
+// A city's owner as the computer knows it (undefined = it hasn't found that city yet).
+function aiOwnerOf(c) {
+  const i = idx(c.x, c.y);
+  if (aiCheat() || aiVis[i]) return c.owner;
+  return G.seen[AI][i] ? G.known[AI][c.id] : undefined;
+}
+const aiFoeCity = c => { const o = aiOwnerOf(c); return o !== undefined && o !== AI; };
+// Can it see this enemy unit right now?
+const aiSees = o => o.owner !== AI && !o.carriedBy && (aiCheat() || aiVis[idx(o.x, o.y)]) && !hiddenFrom(o, AI);
+// Moving reveals the map around the unit straight away, so later decisions this turn use it.
+function aiLook(u) {
+  if (u.dead || u.carriedBy) return;
+  const r = sightOf(u);
+  for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) {
+    const nx = u.x + dx, ny = u.y + dy; if (!inb(nx, ny)) continue; const i = idx(nx, ny);
+    aiVis[i] = 1; G.seen[AI][i] = 1; const c = G.cityIdx.get(i); if (c) G.known[AI][c.id] = c.owner;
+  }
+}
+// Label the land it has explored into landmasses, and note which ones still have unexplored edges.
+function aiMapLand() {
+  kcont = new Int32Array(N).fill(-1); aiWild = new Set(); let n = 0;
+  for (let s = 0; s < N; s++) {
+    if (!aiSeen(s) || G.terrain[s] !== 1 || kcont[s] !== -1) continue;
+    const stack = [s]; kcont[s] = n; let wild = false;
+    while (stack.length) {
+      const i = stack.pop(), x = i % W, y = (i / W) | 0;
+      for (const [dx, dy] of DIRS) {
+        const nx = x + dx, ny = y + dy; if (!inb(nx, ny)) continue; const j = idx(nx, ny);
+        if (!aiSeen(j)) { wild = true; continue; }
+        if (G.terrain[j] === 1 && kcont[j] === -1) { kcont[j] = n; stack.push(j); }
+      }
+    }
+    if (wild) aiWild.add(n);
+    n++;
+  }
+}
+const kc = (x, y) => kcont[idx(x, y)];
 
 function nearestOwnCity(u, p, needCoast) {
   let best = null, bd = 1e9;
   for (const c of G.cities) {
-    if (c.owner !== p) continue; if (needCoast && !isCoastal(idx(c.x, c.y))) continue;
+    if (c.owner !== p) continue; if (needCoast && !(isCoastal(idx(c.x, c.y)) && oceanPort(c))) continue;
     const d = cheb(u, c); if (d < bd) { bd = d; best = c; }
   }
   return best;
 }
+
+// ---- Picking fights. Exact odds from the current hit points, weighed by what each side stands to lose.
+function aiValue(o) {
+  const t = UNIT_TYPES[o.type];
+  let v = t.cost * o.hp / t.hp;
+  for (const id of o.cargo) { const c = unitById(id); if (c) v += UNIT_TYPES[c.type].cost; }
+  return v;
+}
+function fightOdds(a, d, aStr = UNIT_TYPES[a.type].str, aHp = null) { // chance attacker a wins a normal fight to the death against d, as they are now
+  const ds = defStr(d, a); if (ds <= 0) return 1;
+  const first = aHp != null ? 0 : fortReady(d, a) ? ds : airWingFighter(d, a) ? UNIT_TYPES[d.type].airWing.dmg : 0;
+  if (first) { // the defender's free first shot: 50% to take that off the attacker before the fight
+    const hit = a.hp - first;
+    return 0.5 * fightOdds(a, d, aStr, a.hp) + 0.5 * (hit > 0 ? fightOdds(a, d, aStr, hit) : 0);
+  }
+  const need = Math.ceil(d.hp / aStr), give = Math.ceil((aHp ?? a.hp) / ds);
+  let p = 0, c = 1;
+  for (let k = 0; k < give; k++) { if (k) c = c * (need - 1 + k) / k; p += c * Math.pow(0.5, need + k); }
+  return p;
+}
+// Is attacking the defender at (x, y) worth it? Good odds, or a trade in its favour on average.
+// Clearing a defender out of a city is worth a little extra, since that's how cities fall.
+function aiWorthIt(u, x, y) {
+  if (!AIOPT.odds) return true;
+  const a = classify(u, x, y);
+  if (!a || a.kind !== "attack") return true; // moves, captures, shots and ship-vs-city rounds have their own checks
+  const d = a.target, td = UNIT_TYPES[d.type], ta = UNIT_TYPES[u.type];
+  if (td.oneShotDefense) { // a bomber: one shot at it, and it only shoots back at fighters
+    const risk = td.returnFireVs === ta.domain ? 0.5 * (td.str >= u.hp ? 1 : 0) : 0;
+    return risk < 0.5 || ta.str >= d.hp;
+  }
+  const p = fightOdds(u, d, a.dmg ?? ta.str), city = cityAt(x, y), bonus = city && city.owner !== AI ? 12 : 0;
+  return p >= 0.6 || p * (aiValue(d) + bonus) - (1 - p) * aiValue(u) >= 0;
+}
+// A computer bomber over an occupied enemy city: bomb the units when that's worth more on average than
+// knocking CONFIG.raidSetback turns off production (it can't see how far along the build is).
+function aiPrefersIndustry(u, a) {
+  const d = a.target, td = UNIT_TYPES[d.type];
+  const unitsWorth = 0.5 * (a.dmg >= d.hp ? aiValue(d) : td.cost * a.dmg / td.hp);
+  return unitsWorth <= CONFIG.raidSetback; // a lone army or two isn't worth a strike: hit the factories
+}
+// Garrison fire is worth it when the expected damage dealt outweighs the expected loss from the shot back.
+function aiVolleyWorth(u, a) {
+  const d = a.target, td = UNIT_TYPES[d.type], kills = a.dmg >= d.hp;
+  const gain = 0.5 * (kills ? aiValue(d) : td.cost * a.dmg / td.hp);
+  const loss = a.returnFire ? (kills ? 0.5 : 1) * 0.5 * (td.str >= u.hp ? aiValue(u) : 0) : 0;
+  return gain >= loss;
+}
+// One step along a route; if that step is an attack, only take it when it's worth it.
+function stepToward(u, x, y) {
+  const p = findPath(u, x, y);
+  if (!p || !p.length) return false;
+  const [nx, ny] = p[0];
+  if (!aiWorthIt(u, nx, ny)) return false;
+  const ok = doMove(u, nx, ny); aiLook(u); return ok;
+}
+function aiAct(u, x, y) { const ok = doMove(u, x, y); aiLook(u); return ok; }
+// The nearest visible enemy unit within range (that it would actually fight, if `pred` says so).
 function nearestEnemyUnit(u, range, seaOnly, pred) {
   let best = null, bd = range + 1;
   for (const o of G.units) {
-    if (o.owner === u.owner || o.carriedBy || hiddenFrom(o, u.owner)) continue;
+    if (!aiSees(o)) continue;
     if (seaOnly && G.terrain[idx(o.x, o.y)] !== 0) continue;
     if (pred && !pred(o)) continue;
     const d = cheb(u, o); if (d < bd) { bd = d; best = o; }
   }
   return best;
 }
-function stepToward(u, x, y) {
-  const p = findPath(u, x, y);
-  if (!p || !p.length) return false;
-  return doMove(u, p[0][0], p[0][1]);
+// Would u expect to win (or trade well) against o as they stand? Used to choose whom to chase.
+function aiWantsFight(u, o) {
+  if (!AIOPT.odds) return true;
+  const tu = UNIT_TYPES[u.type], to = UNIT_TYPES[o.type];
+  if (to.oneShotDefense) return true;
+  const p = fightOdds(u, o);
+  return p >= 0.6 || p * aiValue(o) - (1 - p) * aiValue(u) >= 0;
+}
+// Head somewhere that reveals unexplored map (ships and aircraft), using the same scouting as your Explore order.
+function aiScout(u) {
+  const step = exploreStep(u, UNIT_TYPES[u.type].domain === "air");
+  return !!step && aiAct(u, step[0], step[1]);
 }
 function aiWander(u, radius, test) {
   let w = u.ai.w;
@@ -1369,94 +1611,196 @@ function aiWander(u, radius, test) {
   if (!stepToward(u, w[0], w[1])) { u.ai.w = null; return false; }
   return true;
 }
+// Land units with nothing known to attack walk to the edge of the explored land on their landmass.
+function aiExploreLand(u, retry = false) {
+  const k = kc(u.x, u.y); if (k < 0 || !aiWild.has(k)) return false;
+  let t = u.ai.ex;
+  const stillEdge = t && G.terrain[idx(t[0], t[1])] === 1 && DIRS.some(([dx, dy]) => inb(t[0] + dx, t[1] + dy) && !G.seen[AI][idx(t[0] + dx, t[1] + dy)]);
+  if (!t || !stillEdge || (u.x === t[0] && u.y === t[1])) {
+    t = null;
+    const dist = new Int16Array(N).fill(-1), q = [idx(u.x, u.y)]; dist[q[0]] = 0;
+    const others = new Set(G.units.filter(o => o.owner === AI && o !== u && o.ai.ex).map(o => idx(o.ai.ex[0], o.ai.ex[1])));
+    for (const b of u.ai.exBad || []) others.add(b);
+    // Best edge: reveals the most unexplored tiles for the walk (unexplored ground inland beats a coast facing open sea).
+    let bestScore = -1e9;
+    for (let h = 0; h < q.length && (!t || AIOPT.exScore); h++) {
+      const i = q[h], x = i % W, y = (i / W) | 0;
+      if (dist[i] > 30) break;
+      if (h && !others.has(i) && DIRS.some(([dx, dy]) => inb(x + dx, y + dy) && !G.seen[AI][idx(x + dx, y + dy)])) {
+        if (!AIOPT.exScore) { t = [x, y]; break; }
+        const sc = 2 * unknownAround(x, y, 2, AI) - dist[i];
+        if (sc > bestScore) { bestScore = sc; t = [x, y]; }
+      }
+      for (const [dx, dy] of DIRS) {
+        const nx = x + dx, ny = y + dy; if (!inb(nx, ny)) continue; const j = idx(nx, ny);
+        if (dist[j] !== -1 || G.terrain[j] !== 1 || !G.seen[AI][j]) continue;
+        dist[j] = dist[i] + 1; q.push(j);
+      }
+    }
+    u.ai.ex = t;
+  }
+  if (!t) return false;
+  if (stepToward(u, t[0], t[1])) { u.ai.exBad = null; return true; }
+  // Can't get there (blocked, or it's across water after all): pick a different edge instead of retrying forever.
+  (u.ai.exBad = u.ai.exBad || []).push(idx(t[0], t[1])); if (u.ai.exBad.length > 6) u.ai.exBad.shift();
+  u.ai.ex = null;
+  return !retry && aiExploreLand(u, true);
+}
 
-// How the computer should play this map, read from the map itself (cached per game):
+// Bodies of water: each connected stretch of sea (ships move diagonally too), and which cities sit on it.
+// Worked out once per map and cached outside G, so it isn't saved with the game.
+let seaCache = null;
+function seaInfo() {
+  if (seaCache && seaCache.terrain === G.terrain && seaCache.nc === G.cities.length) return seaCache;
+  const body = new Int32Array(N).fill(-1); let nb = 0;
+  for (let s = 0; s < N; s++) {
+    if (G.terrain[s] || body[s] !== -1) continue;
+    const stack = [s]; body[s] = nb;
+    while (stack.length) {
+      const i = stack.pop(), x = i % W, y = (i / W) | 0;
+      for (const [dx, dy] of DIRS) { const nx = x + dx, ny = y + dy; if (!inb(nx, ny)) continue; const j = idx(nx, ny);
+        if (!G.terrain[j] && body[j] === -1) { body[j] = nb; stack.push(j); } }
+    }
+    nb++;
+  }
+  const cityBodies = [], bodyCities = new Array(nb).fill(0);
+  for (const c of G.cities) {
+    const bs = new Set();
+    for (const [dx, dy] of DIRS) { const nx = c.x + dx, ny = c.y + dy; if (inb(nx, ny) && body[idx(nx, ny)] >= 0) bs.add(body[idx(nx, ny)]); }
+    cityBodies[c.id] = [...bs]; for (const b of bs) bodyCities[b]++;
+  }
+  return (seaCache = { terrain: G.terrain, nc: G.cities.length, body, cityBodies, bodyCities });
+}
+// A port on open water: its sea reaches at least this many OTHER cities. Ports on a lake or a
+// small enclosed bay can't send ships anywhere useful, so the computer doesn't build ships there.
+const OPEN_SEA_CITIES = 3;
+function oceanPort(c) {
+  const s = seaInfo();
+  return (s.cityBodies[c.id] || []).some(b => s.bodyCities[b] - 1 >= OPEN_SEA_CITIES);
+}
+
+// How the computer should play this map, read from the kind of map (like you, it knows what it signed up for):
 // "land" = no ports at all, "islands" = many small landmasses (few cities each), else "continents".
 function aiStyle() {
   if (G.aiStyle) return G.aiStyle;
   const masses = new Set(G.cities.map(c => G.continent[idx(c.x, c.y)]));
-  const ports = G.cities.some(c => isCoastal(idx(c.x, c.y)));
+  const ports = G.cities.some(oceanPort); // lake ports don't count: no ship can get anywhere from them
   return (G.aiStyle = !ports ? "land" : G.cities.length / masses.size <= 4 ? "islands" : "continents");
 }
 
 function aiProduction() {
   const style = aiStyle();
   const mine = G.cities.filter(c => c.owner === AI);
-  const transports = G.units.filter(u => u.owner === AI && u.type === "T").length;
+  const mineU = G.units.filter(u => u.owner === AI);
+  const transports = mineU.filter(u => u.type === "T").length;
+  const scouts = mineU.filter(u => u.type === "F").length + mine.filter(c => c.prod === "F" && c.progress > 0).length;
   // Carriers: about one per 8 cities, counting ones already being built.
-  let carriers = G.units.filter(u => u.owner === AI && u.type === "C").length + mine.filter(c => c.prod === "C" && c.progress > 0).length;
-  // Per landmass: our land units there vs. cities still to take, so contested landmasses don't soak up all production.
-  const landHere = {}, toTake = {};
-  for (const u of G.units) if (u.owner === AI && isLand(u.type) && !u.carriedBy) { const k = G.continent[idx(u.x, u.y)]; landHere[k] = (landHere[k] || 0) + 1; }
-  const neutralHere = {}, enemyHere = {};
-  for (const c of G.cities) if (c.owner !== AI) {
-    const k = G.continent[idx(c.x, c.y)]; toTake[k] = (toTake[k] || 0) + 1;
-    if (c.owner < 0) neutralHere[k] = (neutralHere[k] || 0) + 1; else enemyHere[k] = (enemyHere[k] || 0) + 1;
+  let carriers = mineU.filter(u => u.type === "C").length + mine.filter(c => c.prod === "C" && c.progress > 0).length;
+  // Per known landmass: our land units there vs. known cities still to take.
+  const landHere = {}, toTake = {}, neutralHere = {}, enemyHere = {};
+  for (const u of mineU) if (isLand(u.type) && !u.carriedBy) { const k = kc(u.x, u.y); landHere[k] = (landHere[k] || 0) + 1; }
+  for (const c of G.cities) if (aiFoeCity(c)) {
+    const k = kc(c.x, c.y), o = aiOwnerOf(c); toTake[k] = (toTake[k] || 0) + 1;
+    if (o < 0) neutralHere[k] = (neutralHere[k] || 0) + 1; else enemyHere[k] = (enemyHere[k] || 0) + 1;
   }
+  // What it has seen the enemy field lately (nearby): counter-builds.
+  const seen = { air: 0, ships: 0, bombers: 0 };
+  for (const o of G.units) if (aiSees(o)) { const d = UNIT_TYPES[o.type].domain; if (d === "air") seen.air++; if (o.type === "H") seen.bombers++; if (d === "sea") seen.ships++; }
+  // Scouting: an early fighter finds the nearby cities far faster than armies feeling their way (one more on big empires).
+  const haveArmy = mineU.some(u => u.type === "A");
+  let wantScout = AIOPT.scout && !aiCheat() && haveArmy && scouts < (mine.length >= 8 ? 2 : mine.length >= 3 ? AIOPT.scouts : 1);
+  const overseas = [...aiTargets].some(k => !landHere[k]);
+  let needSeaScout = AIOPT.seaScout && !aiCheat() && style !== "land" && !overseas && !mineU.some(u => u.type === "D") && !mine.some(c => c.prod === "D" && c.progress > 0);
   for (const c of mine) {
     if (c.progress > 0) continue; // only choose when a build just finished, so progress isn't wasted
-    const i = idx(c.x, c.y), coastal = isCoastal(i);
-    const k = G.continent[i], enough = (landHere[k] || 0) >= 8 + 4 * (toTake[k] || 0);
+    const i = idx(c.x, c.y), coastal = isCoastal(i) && oceanPort(c); // only ports on open water build ships
+    const k = kc(c.x, c.y), enough = (landHere[k] || 0) >= 8 + 4 * (toTake[k] || 0);
+    const wild = aiWild.has(k) && (landHere[k] || 0) < AIOPT.wildUnits; // its own landmass isn't explored yet: armies to scout and grab
     const q = Math.random();
+    if (wantScout) { c.prod = "F"; wantScout = false; continue; } // a fighter to find cities and coasts
+    if (seen.bombers >= 2 && q < 0.35) { c.prod = "F"; continue; } // enemy bombers about: interceptors
     if (style === "land") {
       // No sea war. Expansion phase (mostly neutral cities left): armies grab cities.
       // War phase (mostly enemy cities left): tanks to fight, aircraft for air cover and bombing.
       const war = (enemyHere[k] || 0) > (neutralHere[k] || 0);
-      c.prod = !war ? (q < 0.78 ? "A" : q < 0.95 ? "K" : "F")
-        : enough ? (q < 0.3 ? "K" : q < 0.55 ? "A" : q < 0.8 ? "H" : "F") : (q < 0.5 ? "A" : q < 0.8 ? "K" : q < 0.9 ? "F" : "H");
+      c.prod = keep(c, "AKF", !war ? (q < 0.78 ? "A" : q < 0.95 ? "K" : "F")
+        : enough ? (q < 0.3 ? "K" : q < 0.55 ? "A" : q < 0.8 ? "H" : "F") : (q < 0.5 ? "A" : q < 0.8 ? "K" : q < 0.9 ? "F" : "H"));
       continue;
     }
-    if (aiTargets.has(k) && !(enough && coastal)) { c.prod = q < (style === "islands" ? 0.12 : 0.2) ? "K" : "A"; continue; }
-    if (!coastal) { c.prod = q < 0.3 ? "F" : q < 0.5 ? "H" : "A"; continue; }
+    if (wild && AIOPT.wildArmies) { c.prod = "A"; continue; }
+    if (wild || (aiTargets.has(k) && !(enough && coastal))) { c.prod = keep(c, "AK", q < (style === "islands" ? 0.12 : 0.2) ? "K" : "A"); continue; }
+    if (!coastal) { c.prod = keep(c, "FHA", q < 0.3 ? "F" : q < 0.5 ? "H" : "A"); continue; }
+    // Nothing known overseas yet: a destroyer goes looking (fast, sees 2 tiles, and spots subs).
+    if (needSeaScout) { c.prod = "D"; needSeaScout = false; continue; }
     if (transports >= 2 && carriers < Math.floor(mine.length / (style === "islands" ? 6 : 8)) && Math.random() < 0.3) { c.prod = "C"; carriers++; continue; }
     const wantT = Math.max(1, Math.ceil(mine.length / 3));
     if (transports < wantT) { c.prod = "T"; continue; }
     const r = Math.random();
-    c.prod = style === "islands"
+    if (seen.ships >= 3 && r < 0.25) { c.prod = r < 0.12 ? "S" : "D"; continue; } // enemy shipping spotted: hunters
+    c.prod = keep(c, "ADSF", style === "islands"
       ? (r < 0.55 ? "A" : r < 0.72 ? "D" : r < 0.82 ? "S" : r < 0.87 ? "F" : r < 0.9 ? "H" : r < 0.95 ? "R" : "B") // islands: armies fill the transports
-      : (r < 0.42 ? "A" : r < 0.6 ? "D" : r < 0.72 ? "F" : r < 0.8 ? "H" : r < 0.9 ? "S" : r < 0.95 ? "R" : "B");
+      : (r < 0.42 ? "A" : r < 0.6 ? "D" : r < 0.72 ? "F" : r < 0.8 ? "H" : r < 0.9 ? "S" : r < 0.95 ? "R" : "B"));
   }
+}
+// Repeat builds are 1/6 cheaper: usually stay with what the city just built if that's still a sensible choice.
+function keep(c, ok, pick) {
+  return AIOPT.sticky && c.lastBuilt && c.lastBuilt !== pick && ok.includes(c.lastBuilt) && Math.random() < 0.65 ? c.lastBuilt : pick;
 }
 
 function aiArmy(u) {
+  const t = UNIT_TYPES[u.type];
   if (u.carriedBy) {
+    // Riding a transport: go ashore when next to land worth landing on (a target, or unexplored), all together.
+    const tr = unitById(u.carriedBy), home = tr?.ai.from;
     let best = null;
     for (const [dx, dy] of DIRS) {
       const nx = u.x + dx, ny = u.y + dy; if (!inb(nx, ny)) continue; const i = idx(nx, ny);
       if (G.terrain[i] !== 1) continue;
       const a = classify(u, nx, ny); if (!a) continue;
-      if (a.kind === "capture" || a.kind === "attack") { best = [nx, ny]; break; }
-      if (a.kind === "move" && aiTargets.has(G.continent[i])) best = best || [nx, ny];
+      if (a.kind === "capture" || (a.kind === "attack" && aiWorthIt(u, nx, ny))) { best = [nx, ny]; break; }
+      const k = kcont[i];
+      if (a.kind === "move" && (k < 0 || aiTargets.has(k) || (aiWild.has(k) && k !== home))) best = best || [nx, ny];
     }
-    return best ? doMove(u, best[0], best[1]) : false;
+    return best ? aiAct(u, best[0], best[1]) : false;
   }
   for (const [dx, dy] of DIRS) {
     const a = classify(u, u.x + dx, u.y + dy);
-    if (a && a.kind === "attack" && G.terrain[idx(u.x + dx, u.y + dy)] === 1) return doMove(u, u.x + dx, u.y + dy);
+    if (a && (a.kind === "capture" || (a.kind === "attack" && G.terrain[idx(u.x + dx, u.y + dy)] === 1 && aiWorthIt(u, u.x + dx, u.y + dy)))) return aiAct(u, u.x + dx, u.y + dy);
   }
-  for (const [dx, dy] of DIRS) { // tanks: fire on adjacent ships
+  for (const [dx, dy] of DIRS) { // tanks: fire on adjacent ships; armies in a city: fire on adjacent fighters and ships
     const a = classify(u, u.x + dx, u.y + dy);
-    if (a && a.kind === "shot") return doMove(u, u.x + dx, u.y + dy);
+    if (a && a.kind === "shot") return aiAct(u, u.x + dx, u.y + dy);
+    if (a && a.kind === "volley" && aiVolleyWorth(u, a)) return aiAct(u, u.x + dx, u.y + dy);
   }
-  const cont = G.continent[idx(u.x, u.y)];
-  const cities = G.cities.filter(c => c.owner !== AI && G.continent[idx(c.x, c.y)] === cont).sort((a, b) => cheb(u, a) - cheb(u, b));
+  // Damaged tanks go home to repair if a city is close.
+  if (u.hp < t.hp) {
+    const c = nearestOwnCity(u, AI, false);
+    if (c && cheb(u, c) <= 6 && kc(c.x, c.y) === kc(u.x, u.y)) { if (c.x === u.x && c.y === u.y) return false; if (stepToward(u, c.x, c.y)) return true; }
+  }
+  const cont = kc(u.x, u.y);
+  const cities = (aiFoeByLand.get(cont) || []).filter(aiFoeCity).sort((a, b) => cheb(u, a) - cheb(u, b));
   // A landmass with far more of our troops than it needs: units away from the front ship out instead of queueing.
   // (Never on all-land maps: there are no ships to board, so everyone keeps pushing toward the front.)
   const crowded = aiStyle() !== "land" && cities.length && (aiLand[cont] || 0) >= 8 + 4 * cities.length && cheb(u, cities[0]) > 8;
-  if (!UNIT_TYPES[u.type].captures) {
-    // Tanks: hunt enemy units here. They can't take cities, so they hang back and never block the approaches.
+  if (!t.captures) {
+    // Tanks: hunt visible enemy units here that are worth fighting. They can't take cities, so they hang back.
     let target = null, bd = 1e9;
     for (const o of G.units) {
-      if (o.owner === AI || o.carriedBy || G.continent[idx(o.x, o.y)] !== cont) continue;
+      if (!aiSees(o) || kc(o.x, o.y) !== cont || !aiWantsFight(u, o)) continue;
       const d = cheb(u, o); if (d < bd) { bd = d; target = o; }
     }
     if (target && stepToward(u, target.x, target.y)) return true;
     if (cities.length && !crowded) return cheb(u, cities[0]) > 3 && stepToward(u, cities[0].x, cities[0].y);
   } else if (cities.length && !crowded) {
-    // Armies: head for the nearest untaken city; if that approach is jammed, try the next ones.
+    // Armies: head for the nearest city still to take; if that approach is jammed, try the next ones.
+    // Already plenty of armies converging on the known cities? Scouting finds the next ones.
+    const busy = aiArmyPos.filter(o => cheb(o, cities[0]) < cheb(u, cities[0])).length;
+    if (busy >= 3 * cities.length && aiExploreLand(u)) return true;
     for (const c of cities.slice(0, 4)) if (stepToward(u, c.x, c.y)) return true;
-    return false;
   }
+  // Nothing known to take here: explore the rest of this landmass first.
+  if (!crowded && aiExploreLand(u)) return true;
+  if (cities.length && !crowded) return false;
   // Nothing to do here (or too crowded): find a transport.
   const here = G.units.find(t => t.owner === AI && t.type === "T" && t.x === u.x && t.y === u.y && hasRoom(t, u) && t.ai.mode !== "deliver");
   if (here) { board(u, here); return false; }
@@ -1464,77 +1808,119 @@ function aiArmy(u) {
     .sort((a, b) => cheb(u, a) - cheb(u, b)).slice(0, 3);
   for (const t of trs) { if (stepToward(u, t.x, t.y)) return true; }
   const port = nearestOwnCity(u, AI, true);
-  if (port && G.continent[idx(port.x, port.y)] === cont && cheb(u, port) > 0) return stepToward(u, port.x, port.y);
+  if (port && kc(port.x, port.y) === cont && cheb(u, port) > 0) return stepToward(u, port.x, port.y);
   return false;
 }
 
 function adjacentToTargetLand(u) {
-  return DIRS.some(([dx, dy]) => { const x = u.x + dx, y = u.y + dy; if (!inb(x, y)) return false; const i = idx(x, y); return G.terrain[i] === 1 && aiTargets.has(G.continent[i]); });
+  const home = u.ai.from;
+  return DIRS.some(([dx, dy]) => {
+    const x = u.x + dx, y = u.y + dy; if (!inb(x, y)) return false; const i = idx(x, y);
+    if (G.terrain[i] !== 1 || !G.seen[AI][i]) return false;
+    const k = kcont[i]; return k < 0 || aiTargets.has(k) || (aiWild.has(k) && k !== home);
+  });
 }
 
 function aiPickBase(u) {
-  const ports = G.cities.filter(c => c.owner === AI && isCoastal(idx(c.x, c.y)));
+  const ports = G.cities.filter(c => c.owner === AI && isCoastal(idx(c.x, c.y)) && oceanPort(c));
   const idleOn = {};
   for (const a of G.units) if (a.owner === AI && isLand(a.type) && !a.carriedBy) {
-    const k = G.continent[idx(a.x, a.y)]; if (!aiTargets.has(k)) idleOn[k] = (idleOn[k] || 0) + 1;
+    const k = kc(a.x, a.y); if (!aiTargets.has(k) && !aiWild.has(k)) idleOn[k] = (idleOn[k] || 0) + 1;
   }
-  ports.sort((a, b) => ((idleOn[G.continent[idx(b.x, b.y)]] || 0) * 6 - cheb(u, b)) - ((idleOn[G.continent[idx(a.x, a.y)]] || 0) * 6 - cheb(u, a)));
+  ports.sort((a, b) => ((idleOn[kc(b.x, b.y)] || 0) * 6 - cheb(u, b)) - ((idleOn[kc(a.x, a.y)] || 0) * 6 - cheb(u, a)));
   for (const p of ports.slice(0, 4)) { if ((p.x === u.x && p.y === u.y) || findPath(u, p.x, p.y)) return p; }
   return null;
 }
 
+// Where to land: known cities it doesn't own, preferring neutral and lightly defended ones (as far as it can
+// see). If it knows none, the nearest stretch of unexplored coast on another landmass.
 function aiPickLanding(u) {
   const avoid = u.ai.avoid || [];
-  const targets = G.cities.filter(c => c.owner !== AI && !avoid.includes(c.id)).sort((a, b) => cheb(u, a) - cheb(u, b)).slice(0, 6);
-  for (const c of targets) {
-    const cont = G.continent[idx(c.x, c.y)];
+  const defenders = c => G.units.filter(o => o.x === c.x && o.y === c.y && aiSees(o)).length;
+  const score = c => cheb(u, c) + 6 * defenders(c) + (aiOwnerOf(c) >= 0 ? 4 : 0);
+  const targets = G.cities.filter(c => aiFoeCity(c) && !avoid.includes(c.id)).sort((a, b) => score(a) - score(b)).slice(0, 6);
+  const spotNear = (cx, cy, landOk) => {
     let best = null, bd = 1e9;
     for (let dy = -5; dy <= 5; dy++) for (let dx = -5; dx <= 5; dx++) {
-      const x = c.x + dx, y = c.y + dy; if (!inb(x, y)) continue; const i = idx(x, y);
-      if (G.terrain[i] !== 0 || unitsAt(x, y).length) continue;
-      const touches = DIRS.some(([ex, ey]) => inb(x + ex, y + ey) && G.continent[idx(x + ex, y + ey)] === cont);
-      if (!touches) continue;
+      const x = cx + dx, y = cy + dy; if (!inb(x, y)) continue; const i = idx(x, y);
+      if (!G.seen[AI][i] || G.terrain[i] !== 0 || unitsAt(x, y).length) continue;
+      if (!DIRS.some(([ex, ey]) => inb(x + ex, y + ey) && landOk(idx(x + ex, y + ey)))) continue;
       const d = Math.max(Math.abs(dx), Math.abs(dy)); if (d < bd) { bd = d; best = [x, y]; }
     }
+    return best;
+  };
+  for (const c of targets) {
+    const k = kc(c.x, c.y);
+    const best = spotNear(c.x, c.y, j => G.terrain[j] === 1 && G.seen[AI][j] && kcont[j] === k);
     if (best && findPath(u, best[0], best[1])) return { x: best[0], y: best[1], cityId: c.id };
+  }
+  // No known city to go for: unexplored coast on some other landmass.
+  const home = u.ai.from;
+  let best = null, bd = 1e9;
+  for (let i = 0; i < N; i++) {
+    const k = kcont[i]; if (k < 0 || k === home || !aiWild.has(k)) continue;
+    const d = cheb(u, { x: i % W, y: (i / W) | 0 }); if (d < bd) { bd = d; best = i; }
+  }
+  if (best != null) {
+    const s = spotNear(best % W, (best / W) | 0, j => G.terrain[j] === 1 && kcont[j] === kcont[best]);
+    if (s && findPath(u, s[0], s[1])) return { x: s[0], y: s[1], cityId: null };
   }
   return null;
 }
 
 function aiTransport(u) {
-  const cap = UNIT_TYPES.T.capacity;
   u.ai.mode = u.ai.mode || "load";
   if (u.ai.mode === "load") {
-    if (cargoUsed(u) >= transportCap(u) || (u.cargo.length > 0 && (u.ai.wait || 0) >= 4)) { u.ai.mode = "deliver"; u.ai.dest = null; u.ai.stuck = 0; }
-    else {
+    // Sail with a proper landing force: a full load, two-thirds after waiting a while, or anything after a long wait.
+    const used = cargoUsed(u), cap = transportCap(u), w = u.ai.wait || 0;
+    const go = AIOPT.fullLoads ? used >= cap || (used >= Math.ceil(cap * 2 / 3) && w >= 4) || w >= 10 : used >= cap || w >= 4;
+    if (used > 0 && go) {
+      u.ai.mode = "deliver"; u.ai.dest = null; u.ai.stuck = 0; u.ai.from = kc(u.x, u.y) >= 0 ? kc(u.x, u.y) : u.ai.from;
+      aiAssignEscort(u);
+    } else {
       const base = aiPickBase(u);
       if (!base || (u.x === base.x && u.y === base.y)) return false;
       return stepToward(u, base.x, base.y);
     }
   }
-  if (!u.cargo.length) { u.ai.mode = "load"; u.ai.wait = 0; u.ai.avoid = []; return false; }
+  if (!u.cargo.length) { u.ai.mode = "load"; u.ai.wait = 0; u.ai.avoid = []; u.ai.escortHold = 0; return false; }
   if (adjacentToTargetLand(u)) {
     u.ai.stuck = (u.ai.stuck || 0) + 1;
     if (u.ai.stuck <= 2) return false;
-    if (u.ai.dest) (u.ai.avoid = u.ai.avoid || []).push(u.ai.dest.cityId);
+    if (u.ai.dest?.cityId != null) (u.ai.avoid = u.ai.avoid || []).push(u.ai.dest.cityId);
     u.ai.dest = null; u.ai.stuck = 0;
   }
-  const d = u.ai.dest, dc = d && G.cities[d.cityId];
-  if (!d || !dc || dc.owner === AI) u.ai.dest = aiPickLanding(u);
-  if (!u.ai.dest) return false;
+  // Let a slower escort catch up before closing with the enemy coast (but not forever).
+  const esc = u.ai.escort != null ? unitById(u.ai.escort) : null;
+  if (esc && cheb(esc, u) > 2 && (u.ai.escortHold || 0) < 2) { u.ai.escortHold = (u.ai.escortHold || 0) + 1; return false; }
+  const d = u.ai.dest, dc = d && d.cityId != null ? G.cities[d.cityId] : null;
+  if (!d || (dc && !aiFoeCity(dc)) || (!dc && G.seen[AI][idx(d.x, d.y)] && !adjacentWild(d))) u.ai.dest = aiPickLanding(u);
+  if (!u.ai.dest) return aiScout(u);
+  if (u.x === u.ai.dest.x && u.y === u.ai.dest.y) { u.ai.dest = null; return false; }
   return stepToward(u, u.ai.dest.x, u.ai.dest.y);
+}
+const adjacentWild = d => DIRS.some(([dx, dy]) => { const x = d.x + dx, y = d.y + dy; if (!inb(x, y)) return false; const k = kcont[idx(x, y)]; return G.terrain[idx(x, y)] === 1 && (k < 0 || aiWild.has(k) || aiTargets.has(k)); });
+// A loaded transport setting out gets the nearest free warship as an escort.
+function aiAssignEscort(tr) {
+  if (!AIOPT.escorts) return;
+  const taken = new Set(G.units.filter(s => s.owner === AI && s.ai.escort != null).map(s => s.ai.escort));
+  if (taken.has(tr.id)) return;
+  const ship = G.units.filter(s => s.owner === AI && ["D", "R", "B"].includes(s.type) && s.ai.escorting == null && s.hp > UNIT_TYPES[s.type].hp / 2 && cheb(s, tr) <= 12)
+    .sort((a, b) => cheb(a, tr) - cheb(b, tr))[0];
+  if (ship) { ship.ai.escorting = tr.id; tr.ai.escort = ship.id; }
 }
 
 function aiFighter(u) {
   // Home is the carrier it's sitting on, or the nearest city or carrier with room.
   const home = u.carriedBy ? unitById(u.carriedBy) : pickHome(u), dh = home ? cheb(u, home) : 99;
-  if (u.fuel <= dh + 2) { if (!home || dh === 0) return false; return stepToward(u, home.x, home.y); }
+  if (u.fuel <= dh + 3) { if (!home || dh === 0) return false; return stepToward(u, home.x, home.y); }
   // Interceptors: keep about one fighter per 4 cities (up to 6) parked in a city as air defense.
   if (UNIT_TYPES[u.type].intercepts && !u.carriedBy) {
     if (u.ai.guard != null && G.cities[u.ai.guard]?.owner !== AI) u.ai.guard = null;
     if (u.ai.guard == null) {
       const mineC = G.cities.filter(c => c.owner === AI), guards = G.units.filter(f => f.owner === AI && f.ai.guard != null);
-      if (guards.length < Math.min(6, Math.ceil(mineC.length / 4))) {
+      const scouts = G.units.filter(f => f.owner === AI && f.type === "F" && f.ai.guard == null).length;
+      if (scouts > 1 && guards.length < Math.min(6, Math.ceil(mineC.length / 4))) { // always keep one fighter free to scout
         const taken = new Set(guards.map(f => f.ai.guard));
         const c = mineC.filter(c => !taken.has(c.id) && cheb(u, c) <= u.fuel - 1).sort((a, b) => cheb(u, a) - cheb(u, b))[0];
         if (c) u.ai.guard = c.id;
@@ -1544,34 +1930,36 @@ function aiFighter(u) {
   }
   // Field strike already used this turn: keep bombing an adjacent enemy city if city strikes remain, else head home.
   if (shotsSpent(u)) {
-    for (const [dx, dy] of DIRS) { const a = classify(u, u.x + dx, u.y + dy); if (a && a.kind === "shot" && cityAt(u.x + dx, u.y + dy)) return doMove(u, u.x + dx, u.y + dy); }
+    for (const [dx, dy] of DIRS) { const a = classify(u, u.x + dx, u.y + dy); if (a && a.kind === "shot" && cityAt(u.x + dx, u.y + dy)) return aiAct(u, u.x + dx, u.y + dy); }
     if (!home || dh === 0) return false; return stepToward(u, home.x, home.y);
   }
   const range = Math.min(6, Math.floor((u.fuel - dh) / 2));
   const tgt = UNIT_TYPES[u.type].ranged // bombers only go after ground targets they can hit
     ? nearestEnemyUnit(u, range, false, o => UNIT_TYPES[o.type].domain !== "air" || (UNIT_TYPES[u.type].ranged.parkedAir && !!cityAt(o.x, o.y)))
-    : nearestEnemyUnit(u, range, false);
+    : nearestEnemyUnit(u, range, false, o => aiWantsFight(u, o));
   if (tgt && stepToward(u, tgt.x, tgt.y)) return true;
-  if (UNIT_TYPES[u.type].raids) { // no units to hit: raid an empty enemy city that has production to lose
-    const rc = G.cities.filter(c => c.owner !== AI && c.owner !== -1 && c.progress > 1 && !unitsAt(c.x, c.y).length && cheb(u, c) <= range).sort((a, b) => cheb(u, a) - cheb(u, b))[0];
+  if (UNIT_TYPES[u.type].raids) { // no units to hit: raid an enemy city it can see is empty
+    const rc = G.cities.filter(c => aiFoeCity(c) && aiOwnerOf(c) >= 0 && aiVis[idx(c.x, c.y)] && !unitsAt(c.x, c.y).length && cheb(u, c) <= range).sort((a, b) => cheb(u, a) - cheb(u, b))[0];
     if (rc && stepToward(u, rc.x, rc.y)) return true;
   }
-  // Nothing to hit: stay aboard a carrier, or go join one with room that it can reach.
+  // Nothing to hit: scout unexplored map it can fly back from, else stay aboard a carrier or join one.
+  if (!u.carriedBy && aiScout(u)) return true;
   if (u.carriedBy) return false;
   const cv = G.units.filter(c => c.owner === AI && c.type === "C" && canCarry(c, u) && cheb(u, c) <= u.fuel - 2).sort((a, b) => cheb(u, a) - cheb(u, b))[0];
   if (cv && stepToward(u, cv.x, cv.y)) return true;
-  const r = Math.max(1, Math.floor((u.fuel - dh) / 2));
-  return aiWander(u, r, () => true);
+  // Nothing at all to do: go home rather than circle (circling burns fuel).
+  if (home && dh > 0) return stepToward(u, home.x, home.y);
+  return false;
 }
 
 // Carrier: load aircraft in port, then sail to a station a few tiles off the nearest
-// city it doesn't own (yours first) and hold there as a floating airbase.
+// city it knows it doesn't own (yours first) and hold there as a floating airbase.
 function aiCarrier(u) {
   const t = UNIT_TYPES[u.type], port = cityAt(u.x, u.y);
   const toPort = () => { const h = nearestOwnCity(u, AI, true); if (!h || (h.x === u.x && h.y === u.y)) return false; return stepToward(u, h.x, h.y); };
   if (u.hp <= t.hp / 2) { u.ai.station = null; return toPort(); }
   // Back off from nearby enemy warships it can see.
-  const threat = G.units.find(o => o.owner !== AI && !o.carriedBy && UNIT_TYPES[o.type].domain === "sea" && !UNIT_TYPES[o.type].noAttack && !hiddenFrom(o, AI) && cheb(o, u) <= 2);
+  const threat = G.units.find(o => aiSees(o) && UNIT_TYPES[o.type].domain === "sea" && !UNIT_TYPES[o.type].noAttack && cheb(o, u) <= 2);
   if (threat && !(port && port.owner === AI)) return toPort();
   if (port && port.owner === AI) {
     for (const a of G.units) if (a.owner === AI && UNIT_TYPES[a.type].domain === "air" && !a.carriedBy && a.x === u.x && a.y === u.y && canCarry(u, a)) board(a, u);
@@ -1579,21 +1967,22 @@ function aiCarrier(u) {
   }
   u.ai.portWait = 0;
   let st = u.ai.station, tc = st && G.cities[st.cityId];
-  if (!st || !tc || tc.owner === AI || unitsAt(st.x, st.y).some(o => o !== u)) {
+  if (!st || !tc || !aiFoeCity(tc) || unitsAt(st.x, st.y).some(o => o !== u)) {
     st = null;
-    const targets = G.cities.filter(c => c.owner !== AI).sort((a, b) => (cheb(u, a) - (a.owner === 0 ? 12 : 0)) - (cheb(u, b) - (b.owner === 0 ? 12 : 0))).slice(0, 5);
+    const targets = G.cities.filter(aiFoeCity).sort((a, b) => (cheb(u, a) - (aiOwnerOf(a) === 0 ? 12 : 0)) - (cheb(u, b) - (aiOwnerOf(b) === 0 ? 12 : 0))).slice(0, 5);
     for (const c of targets) {
       let best = null, bd = 1e9;
       for (let dy = -4; dy <= 4; dy++) for (let dx = -4; dx <= 4; dx++) {
         const x = c.x + dx, y = c.y + dy, r = Math.max(Math.abs(dx), Math.abs(dy));
-        if (r < 3 || !inb(x, y) || G.terrain[idx(x, y)] !== 0 || unitsAt(x, y).length) continue;
+        if (r < 3 || !inb(x, y) || !G.seen[AI][idx(x, y)] || G.terrain[idx(x, y)] !== 0 || unitsAt(x, y).length) continue;
         const d = cheb(u, { x, y }); if (d < bd) { bd = d; best = { x, y, cityId: c.id }; }
       }
       if (best && findPath(u, best.x, best.y)) { st = best; break; }
     }
     u.ai.station = st;
   }
-  if (!st || (u.x === st.x && u.y === st.y)) return false; // on station: hold
+  if (!st) return false;
+  if (u.x === st.x && u.y === st.y) return false; // on station: hold
   return stepToward(u, st.x, st.y);
 }
 
@@ -1601,25 +1990,43 @@ function aiShip(u) {
   const t = UNIT_TYPES[u.type];
   if (t.ranged) for (const [dx, dy] of DIRS) { // battleships: shell adjacent land units
     const a = classify(u, u.x + dx, u.y + dy);
-    if (a && a.kind === "shot") return doMove(u, u.x + dx, u.y + dy);
+    if (a && a.kind === "shot") return aiAct(u, u.x + dx, u.y + dy);
   }
   if (t.cityAttack) for (const [dx, dy] of DIRS) { // attack an adjacent enemy city when a hit back can't sink us
     const a = classify(u, u.x + dx, u.y + dy);
-    if (a && a.kind === "round" && u.hp > UNIT_TYPES[a.target.type].str) return doMove(u, u.x + dx, u.y + dy);
+    if (a && a.kind === "round" && u.hp > UNIT_TYPES[a.target.type].str) return aiAct(u, u.x + dx, u.y + dy);
   }
   if (u.hp < t.hp / 2) {
+    u.ai.escorting = null;
     const home = nearestOwnCity(u, AI, true);
     if (home) { if (home.x === u.x && home.y === u.y) return false; if (stepToward(u, home.x, home.y)) return true; }
   }
-  const tgt = nearestEnemyUnit(u, 8, true);
+  // Escort duty: strike threats near the transport, otherwise stay at its side.
+  if (u.ai.escorting != null) {
+    const tr = unitById(u.ai.escorting);
+    if (!tr || tr.ai.mode !== "deliver") { if (tr) tr.ai.escort = null; u.ai.escorting = null; }
+    else {
+      const threat = nearestEnemyUnit(u, 3, true, o => cheb(o, tr) <= 3 && aiWantsFight(u, o));
+      if (threat && stepToward(u, threat.x, threat.y)) return true;
+      if (cheb(u, tr) > 1) return stepToward(u, tr.x, tr.y);
+      return false;
+    }
+  }
+  const tgt = nearestEnemyUnit(u, 8, true, o => aiWantsFight(u, o));
   if (tgt && stepToward(u, tgt.x, tgt.y)) return true;
-  return aiWander(u, 14, i => G.terrain[i] === 0);
+  if (aiScout(u)) return true;
+  return aiWander(u, 14, i => G.terrain[i] === 0 && G.seen[AI][i]);
 }
 
 function aiTurn() {
-  aiTargets = new Set(G.cities.filter(c => c.owner !== AI).map(c => G.continent[idx(c.x, c.y)]));
+  aiVis = aiCheat() ? new Uint8Array(N).fill(1) : computeVisible(AI);
+  aiMapLand();
+  aiTargets = new Set(G.cities.filter(aiFoeCity).map(c => kc(c.x, c.y)).filter(k => k >= 0));
+  aiFoeByLand = new Map();
+  for (const c of G.cities) if (aiFoeCity(c)) { const k = kc(c.x, c.y); if (!aiFoeByLand.has(k)) aiFoeByLand.set(k, []); aiFoeByLand.get(k).push(c); }
+  aiArmyPos = G.units.filter(o => o.owner === AI && o.type === "A" && !o.carriedBy).map(o => ({ x: o.x, y: o.y }));
   aiLand = {};
-  for (const u of G.units) if (u.owner === AI && isLand(u.type) && !u.carriedBy) { const k = G.continent[idx(u.x, u.y)]; aiLand[k] = (aiLand[k] || 0) + 1; }
+  for (const u of G.units) if (u.owner === AI && isLand(u.type) && !u.carriedBy) { const k = kc(u.x, u.y); aiLand[k] = (aiLand[k] || 0) + 1; }
   aiProduction();
   for (const u of G.units) if (u.owner === AI && u.type === "T" && u.ai.mode !== "deliver" && u.cargo.length) u.ai.wait = (u.ai.wait || 0) + 1;
   const order = { T: 0, C: 0 }; // ships that carry units move before their passengers act
@@ -1725,9 +2132,34 @@ function humanStep(dx, dy) {
   if (UNIT_TYPES[u.type].ranged?.perTurn && tc && tc.owner !== 0 && cityShotsSpent(u)) { flash(`This ${UNIT_TYPES[u.type].name.toLowerCase()} has used its ${UNIT_TYPES[u.type].ranged.cityPerTurn} strikes on cities this turn.`); return; }
   if (shotsSpent(u) && !tc && unitsAt(u.x + dx, u.y + dy).some(o => o.owner !== 0)) { flash(`This ${UNIT_TYPES[u.type].name.toLowerCase()} has already struck a target outside a city this turn. It can still bomb enemy cities.`); return; }
   if (tc && tc.owner !== 0 && !UNIT_TYPES[u.type].captures && UNIT_TYPES[u.type].domain === "land" && !unitsAt(tc.x, tc.y).some(o => o.owner !== 0)) { flash(`Only armies can capture cities. Your ${UNIT_TYPES[u.type].name} can clear defenders.`); return; }
+  const a = classify(u, u.x + dx, u.y + dy);
+  if (a?.kind === "shot" && UNIT_TYPES[u.type].raids && tc && tc.owner >= 0) { askBomb(u, tc, a); return; }
   if (!doMove(u, u.x + dx, u.y + dy)) { flash("Can't move there."); return; }
   afterAction();
 }
+// Bomber over an occupied enemy city: bomb the units, or the city's industry? Each uses one of its city strikes.
+const bombChoice = document.getElementById("bombChoice");
+let bombPending = null;
+function askBomb(u, c, a) {
+  const t = UNIT_TYPES[u.type], left = t.ranged.cityPerTurn - (u.cityShots || 0), d = a.target, td = UNIT_TYPES[d.type];
+  const n = unitsAt(c.x, c.y).filter(o => o.owner !== u.owner && !hiddenFrom(o, u.owner)).length;
+  bombPending = { id: u.id, x: c.x, y: c.y };
+  document.getElementById("bombChoiceText").innerHTML =
+    `Your bomber is over <b>${c.name}</b> (${n} ${n === 1 ? "unit" : "units"} inside). ${left === 1 ? "This is its last city strike" : `It has ${left} city strikes left`} this turn.<br><br>` +
+    `<b>Bomb the units:</b> 50% to hit the strongest, a ${td.name.toLowerCase()} (${d.hp}/${td.hp} hp), for ${a.dmg} damage. Nothing fires back.<br>` +
+    `<b>Bomb industry:</b> knocks ${plural(CONFIG.raidSetback, "turn")} off whatever ${c.name} is building.` +
+    (t.interceptable ? `<br><br>Either way, enemy fighters on guard nearby get a shot at it first.` : "");
+  bombChoice.hidden = false; document.getElementById("bombUnits").focus();
+}
+function closeBomb(choice) {
+  bombChoice.hidden = true; const b = bombPending; bombPending = null;
+  const u = b && unitById(b.id);
+  if (choice && u && !u.dead && doMove(u, b.x, b.y, { industry: choice === "industry" })) afterAction(); else renderAll();
+}
+document.getElementById("bombUnits").addEventListener("click", () => closeBomb("units"));
+document.getElementById("bombIndustry").addEventListener("click", () => closeBomb("industry"));
+document.getElementById("bombCancel").addEventListener("click", () => closeBomb(null));
+bombChoice.addEventListener("click", e => { if (e.target === bombChoice) closeBomb(null); });
 
 // Visible enemy units within this unit's own sight (not the ones sitting on its destination).
 function enemiesInSight(u, gx = -1, gy = -1) {
@@ -1864,6 +2296,9 @@ function restore(text) {
   const unknown = s.units.find(u => !UNIT_TYPES[u.type]); if (unknown) throw new Error(`That save has a unit type ("${unknown.type}") this version doesn't have.`);
   setMapSize(sw, sh); sizeCanvas();
   s.terrain = Uint8Array.from(s.terrain); s.continent = Int16Array.from(s.continent); s.seen = s.seen.map(a => Uint8Array.from(a));
+  // Older saves only kept vision for two empires; the computer players now need their own.
+  while (s.seen.length < 4) s.seen.push(new Uint8Array(s.terrain.length));
+  s.known = s.known || []; while (s.known.length < 4) s.known.push({});
   s.W = sw; s.H = sh; s.size = s.size || Object.keys(MAP_SIZES).find(k => MAP_SIZES[k].W === sw && MAP_SIZES[k].H === sh) || null;
   delete s.format; delete s.v;
   G = s; window.G = G; buildIndex(); G.gotoMode = false; G.hover = null;
@@ -2015,6 +2450,9 @@ function render() {
     ctx.lineWidth = 1; ctx.strokeStyle = "#0b0f12"; ctx.stroke();
     ctx.fillStyle = "#0b0f12"; ctx.font = `600 ${Math.round(T * 0.6)}px "IBM Plex Mono", monospace`;
     ctx.fillText(top.type, px + T / 2, py + T / 2 + 1);
+    if (inCity && list.some(fortified)) { // a small rampart under the unit: someone in here is dug in
+      ctx.fillStyle = ownerColor(top.owner); ctx.fillRect(px + 3, py + T - 3, T - 6, 2);
+    }
     const extra = list.length > 1 ? list.length : top.cargo.length ? top.cargo.length : 0;
     if (extra) { ctx.fillStyle = COL.accent; ctx.font = `600 ${Math.round(T * 0.45)}px "IBM Plex Mono", monospace`; ctx.fillText(extra, px + T - 3, py + 4); }
   }
@@ -2157,17 +2595,17 @@ function renderUnitPanel() {
   const status = u.orders ? (u.orders.kind === "dir" ? `Heading ${DIR_NAMES[u.orders.dx + "," + u.orders.dy]}<span class="ph-hide"> until something's in the way</span>` : u.orders.kind === "explore" ? "Exploring" : u.orders.kind === "patrol" ? `Patrolling ${u.orders.ax},${u.orders.ay} ↔ ${u.orders.bx},${u.orders.by}` : u.orders.kind === "home" ? `Returning to ${u.orders.unitId ? "carrier" : cityAt(u.orders.x, u.orders.y)?.name ?? "base"} at ${u.orders.x},${u.orders.y}` : `Heading to ${u.orders.x},${u.orders.y}`) : u.sentry ? "On sentry" : u.waitSeq && u.moves ? "Waiting: comes back after the others" : carrier ? "Aboard transport" : u.moves ? "Awaiting orders" : "Done this turn";
   const home = t.fuel ? nearestRefuel(u) : null;
   const lowFuel = home && u.fuel <= cheb(u, home) + 1 && cheb(u, home) > 0;
-  let html = `<h3>Unit</h3><div class="title-row"><span class="name" style="color:var(--you)">${t.name}</span><span class="chip">${u.x},${u.y}</span>${lowFuel ? '<span class="chip warn">Low fuel</span>' : ""}${isCrippled(u) && t.hp > 1 ? '<span class="chip warn">Half speed</span>' : ""}${t.stealth ? (hiddenFrom(u, 1) ? '<span class="chip">Submerged</span>' : '<span class="chip warn">Spotted</span>') : ""}</div>`;
+  let html = `<h3>Unit</h3><div class="title-row"><span class="name" style="color:var(--you)">${t.name}</span><span class="chip">${u.x},${u.y}</span>${lowFuel ? '<span class="chip warn">Low fuel</span>' : ""}${isCrippled(u) && t.hp > 1 ? '<span class="chip warn">Half speed</span>' : ""}${fortified(u) ? '<span class="chip" title="Sat a full turn in its city: fires first when attacked">Fortified</span>' : isLand(u.type) && cityAt(u.x, u.y)?.owner === u.owner && !u.carriedBy ? '<span class="chip" title="Stays put for a full turn to dig in">Digging in</span>' : ""}${t.stealth ? (hiddenFrom(u, 1) ? '<span class="chip">Submerged</span>' : '<span class="chip warn">Spotted</span>') : ""}</div>`;
   html += `<div class="unitmain"><dl class="stats"><dt>Strength</dt><dd>${u.hp}/${t.hp} hp · ${t.str} dmg</dd><dt>Moves</dt><dd>${u.moves}/${maxMoves(u)}${maxMoves(u) < t.moves ? ` (normally ${t.moves})` : ""}</dd>`;
   if (u.hp < t.hp) { const inCity = cityAt(u.x, u.y)?.owner === 0; html += `<dt class="ph-hide">Repair</dt><dd class="ph-hide">${inCity ? `+${CONFIG.cityRepair} hp next turn` : `rested ${Math.min(u.idle || 0, CONFIG.fieldRestTurns)}/${CONFIG.fieldRestTurns} turns${u.acted ? " (moved this turn)" : ""}`}</dd>`; }
   html += `<dt class="ph-hide">Sight</dt><dd class="ph-hide">${UNIT_TYPES[u.type].sight ?? CONFIG.sight} tile${(UNIT_TYPES[u.type].sight ?? CONFIG.sight) > 1 ? "s" : ""}</dd>`;
   if (t.ranged) html += `<dt class="ph-hide">Ranged</dt><dd class="ph-hide">Fires at adjacent ${[].concat(t.ranged.vs).join("/")} units${t.ranged.returnFire ? ` (${[].concat(t.ranged.returnFire).join("/")} units fire back once)` : ""} · ${t.ranged.dmg ?? t.str} dmg · ${t.ranged.endsTurn ? "ends its turn" : t.ranged.perTurn ? `${t.ranged.perTurn} per turn${t.ranged.cityPerTurn != null ? ` outside cities (${shotsSpent(u) ? "used" : "ready"}), ${t.ranged.cityPerTurn} on cities (${Math.max(0, t.ranged.cityPerTurn - (u.cityShots || 0))} left)` : shotsSpent(u) ? " (used)" : ""}, each costs 1 move` : "costs 1 move"}</dd>`;
   if (t.intercepts) html += `<dt class="ph-hide">Intercepts</dt><dd class="ph-hide">${u.sentry || u.carriedBy || u.orders?.kind === "patrol" || cityAt(u.x, u.y)?.owner === 0 ? "On guard" : "Not on guard"}: fires first at enemy bombers attacking within ${CONFIG.interceptRange} tiles (in a city, on sentry, on patrol or on a carrier)</dd>`;
-  if (t.raids) html += `<dt class="ph-hide">Raids</dt><dd class="ph-hide">Bombing an empty enemy city sets its production back ${CONFIG.raidSetback} turns</dd>`;
+  if (t.raids) html += `<dt class="ph-hide">Raids</dt><dd class="ph-hide">On an enemy city, each strike can hit the units or the industry (sets its production back ${CONFIG.raidSetback} turns); an empty city has only industry to hit</dd>`;
   if (t.cityAttack) html += `<dt class="ph-hide">Cities</dt><dd class="ph-hide">Attacks ${t.cityAttack === "ships" ? "ships docked in" : "units in"} an adjacent enemy city: one round per move</dd>`;
   if (t.oneShotDefense) html += `<dt class="ph-hide">Defense</dt><dd class="ph-hide">Attackers get one shot${t.returnFireVs ? `; fires back once at ${t.returnFireVs === "air" ? "fighters" : t.returnFireVs + " units"}, never at anything else` : "; never fires back"}</dd>`;
   if (t.fuel) html += `<dt>Fuel</dt><dd>${u.fuel}/${t.fuel}${home ? ` · home ${cheb(u, home)} away` : ""}${idleBurn(u) ? ` · <span style="color:var(--bad)">burns ${idleBurn(u)} if it ends the turn here</span>` : ""} <span class="ph-hide">· landing in a city ends its move</span></dd>`;
-  if (t.carries) html += `<dt class="ph-hide">Cargo</dt><dd class="ph-hide">${cargoUsed(u)}/${transportCap(u)} ${t.carries === "air" ? "aircraft" : "spaces"}${transportCap(u) < t.capacity ? ` (damaged, normally ${t.capacity})` : ""}${t.carries === "land" ? " · tanks use 2" : " · fighters only · refuels them"}</dd>`;
+  if (t.carries) html += `<dt class="ph-hide">Cargo</dt><dd class="ph-hide">${cargoUsed(u)}/${transportCap(u)} ${t.carries === "air" ? "aircraft" : "spaces"}${transportCap(u) < t.capacity ? ` (damaged, normally ${t.capacity})` : ""}${t.carries === "land" ? " · tanks use 2" : ` · bombers use 2, at most ${t.maxAboard?.H ?? "any"} · refuels and repairs them`}</dd>`;
   html += `<dt>Status</dt><dd>${status}</dd></dl>`;
   const arrows = [["↖",-1,-1],["↑",0,-1],["↗",1,-1],["←",-1,0],["·",0,0],["→",1,0],["↙",-1,1],["↓",0,1],["↘",1,1]];
   html += `<div class="movepad"><div class="dpad">` + arrows.map(([s, dx, dy]) => dx || dy ? `<button class="btn${G.repeatArmed ? " on" : ""}" data-step="${dx},${dy}" aria-label="Move ${DIR_NAMES[dx + "," + dy]}">${s}</button>` : `<button class="btn" data-act="skip" aria-label="Skip">${s}</button>`).join("") + `</div>` +
@@ -2189,9 +2627,16 @@ function renderUnitPanel() {
 function unitNotes(k) {
   const t = UNIT_TYPES[k], n = [];
   if (t.captures) n.push("Captures cities (used up either way)");
+  if (t.domain === "land" && CONFIG.fortify) n.push("Digs in after a full turn in your city: fires first when attacked (one first shot per city each enemy turn)");
+  if (t.cityAssault) n.push(`Does ${t.cityAssault.dmg} dmg per hit attacking units in enemy cities${t.cityAssault.first ? `; goes after ${t.cityAssault.first.map(q => UNIT_TYPES[q].name.toLowerCase() + "s").join(", then ")} there first` : ""}`);
+  if (t.garrisonFire) { const g = t.garrisonFire; n.push(`In your city: fires on adjacent enemy fighters (${g.air} dmg)${g.sea ? ` and ships (${g.sea} dmg)` : ""}; one shot back${g.quiet ? `, none from ${g.quiet.map(q => UNIT_TYPES[q].name.toLowerCase() + "s").join(" or ")}` : ""}`); }
   if (t.domain === "sea") n.push("Built in port cities only");
   if (t.fuel) n.push(`Fuel ${t.fuel}; refuels in cities${t.noCarrier ? " only" : " and on carriers"}. Ending a turn in the air burns half its unused moves`);
-  if (t.carries) n.push(`Carries ${t.capacity} ${t.carries === "land" ? "spaces of armies and tanks" : "fighters"}; loses ${t.capLossPerHp} per hp of damage`);
+  if (t.carries) n.push(`Carries ${t.capacity} ${t.carries === "land" ? "spaces of armies and tanks" : "spaces of aircraft"}; loses ${t.capLossPerHp} per hp of damage`);
+  if (t.airDefense) n.push(`Fires back at attacking aircraft for ${t.airDefense} damage`);
+  if (t.repairs) n.push(`Repairs aircraft aboard ${CONFIG.cityRepair} hp a turn, like a city`);
+  if (t.airWing) n.push(`Air wing: a fighter aboard fires first at an attacking ship (${t.airWing.dmg} dmg), once per enemy turn`);
+  if (t.maxAboard?.H) n.push(`Bombers take 2 spaces, at most ${t.maxAboard.H} aboard`);
   if (t.size > 1) n.push(`Takes ${t.size} transport spaces`);
   if (t.noAttack && !t.ranged) n.push("Can't attack; defends normally");
   if (t.stealth) n.push("Hidden unless an enemy destroyer or fighter is adjacent; ambushes get a free first shot");
@@ -2200,7 +2645,7 @@ function unitNotes(k) {
   if (t.intercepts) n.push(`Intercepts enemy bombers attacking within ${CONFIG.interceptRange} tiles, firing first (when in a city, on sentry or on a carrier)`);
   if (t.ranged?.parkedAir) n.push("Can also bomb aircraft parked in enemy cities");
   if (t.interceptable) n.push("Can be intercepted by enemy fighters on guard nearby");
-  if (t.raids) n.push(`Bombing an empty enemy city sets its production back ${CONFIG.raidSetback} turns`);
+  if (t.raids) n.push(`Can bomb an enemy city's industry instead of its units: sets its production back ${CONFIG.raidSetback} turns`);
   if (t.cityAttack) n.push(`Attacks ${t.cityAttack === "ships" ? "ships docked in" : "units in"} enemy cities, one round per move`);
   if (t.oneShotDefense) n.push(`Attackers get one shot${t.returnFireVs ? "; fires back at fighters" : ""}`);
   return n;
@@ -2225,8 +2670,9 @@ function hideUnitTip() { const t = tipEl(); if (t) { t.hidden = true; delete t.d
 // HELP: a tab per unit with stats, rules and head-to-head odds (all read from UNIT_TYPES / CONFIG)
 // =====================================================================
 // Exact chance the attacker wins a coin-flip fight to the death (both at full health).
+const backFire = (a, d) => (d.airDefense && a.domain === "air" ? d.airDefense : d.str); // how hard d hits back at a
 function duelOdds(a, d) {
-  const need = Math.ceil(d.hp / a.str), give = Math.ceil(a.hp / d.str); // hits each side must land
+  const need = Math.ceil(d.hp / a.str), give = Math.ceil(a.hp / backFire(a, d)); // hits each side must land
   let p = 0, c = 1; // c = C(need-1+k, k)
   for (let k = 0; k < give; k++) { if (k) c = c * (need - 1 + k) / k; p += c * Math.pow(0.5, need + k); }
   return p;
@@ -2242,7 +2688,7 @@ function matchup(ak, dk) {
   const r = a.ranged;
   if (r && [].concat(r.vs).some(hits)) {
     const dmg = r.dmg ?? a.str, kills = dmg >= d.hp, ret = [].concat(r.returnFire || []).some(hits);
-    const lose = ret ? (kills ? 0.5 : 1) * 0.5 * (d.str >= a.hp ? 1 : 0) : 0;
+    const lose = ret ? (kills ? 0.5 : 1) * 0.5 * (backFire(a, d) >= a.hp ? 1 : 0) : 0;
     return { kind: "shot", win: kills ? 0.5 : 0, lose, dmg, ret, hidden };
   }
   if (a.domain === "land" && where === "sea") return null;
@@ -2288,10 +2734,13 @@ function helpRules(k) {
     case "A": return {
       role: "The only unit that can capture cities.",
       attack: [
-        `Moving into an empty enemy or neutral city tries to capture it: ${cap} chance. The army is used up either way.`,
-        `If the city has defenders, the army fights the strongest one (hit points × damage) instead. Every defender must be cleared before a capture attempt.`,
-        `Fights land units and aircraft over land normally. It can't attack ships.`],
-      defend: [`Defends normally. With ${t.hp} hp and ${t.str} damage it's the weakest fighter on the board.`],
+        `Moving into an empty city tries to capture it: ${cap} for a neutral city, ${pct(C.captureEnemyChance)} for an enemy one. The army is used up either way.`,
+        `If the city has defenders, the army fights the strongest one (hit points × damage) instead, doing ${t.cityAssault.dmg} damage per hit. Every defender must be cleared before a capture attempt.`,
+        `Fights land units and aircraft over land normally. It can't attack ships, except from a city (below).`],
+      defend: [
+        `Defends normally. With ${t.hp} hp and ${t.str} damage it's the weakest fighter on the board.`,
+        `Fortified: after a full turn in your city without moving, it fires first when attacked (50% for ${t.str}), then fights as usual. One first shot per city each enemy turn.`,
+        `Garrison fire: standing in your city, it can fire on an adjacent enemy fighter (50% for ${t.garrisonFire.air}) or ship (50% for ${t.garrisonFire.sea}). A survivor fires back once, except ${t.garrisonFire.quiet.map(q => UNIT_TYPES[q].name.toLowerCase() + "s").join(" and ")}. Uses its move.`],
       other: [`Takes ${t.size || 1} transport space. Move it onto a transport at sea to board, or press L in a city.`] };
     case "K": return {
       role: "Heavy land unit: stronger and faster than an army, but it can't capture.",
@@ -2299,19 +2748,20 @@ function helpRules(k) {
         `Fights land units and aircraft over land normally, including units inside enemy cities.`,
         `Can't capture cities. Moving into an empty enemy city does nothing; bring an army.`,
         `Fires at an adjacent ship at sea: 1 shot, 50% to hit for ${t.ranged.dmg}, no return fire. It ends the tank's turn.`],
-      defend: [`Defends normally against anything that can reach it.`],
+      defend: [`Defends normally against anything that can reach it.`, `Fortified: after a full turn in your city without moving, it fires first when attacked (50% for ${t.str}), then fights as usual. One first shot per city each enemy turn.`, `Garrison fire: standing in your city, it can fire on an adjacent enemy fighter (50% for ${t.garrisonFire.air}). A surviving fighter fires back once. Uses a move.`],
       other: [`Takes ${t.size} transport spaces. When a damaged transport runs short of room, tanks go overboard first.`] };
     case "F": return {
       role: "Fast scout and interceptor. The bomber's natural enemy.",
       attack: [
         `Fights anything it can see normally: land units, ships and other fighters.`,
+        `Attacking an enemy city, it goes after fighters there first, then bombers, then the rest strongest first, and does ${t.cityAssault.dmg} damage per hit.`,
         `Against a bomber it fires first, one shot (50% for ${t.str}). If the bomber survives it fires back once, and that's the end of it.`,
         `Spots hidden submarines ${plural(C.detectRange, "tile")} away, so it can attack them.`],
       defend: [
         `Defends normally. A bomber can only strike it while it's parked in a city.`,
         `Interception: when on guard (in its own city, on sentry, on patrol or aboard a carrier) it fires first at an enemy bomber attacking within ${plural(C.interceptRange, "tile")}. Once per enemy turn; a surviving bomber fires back once.`],
       other: [
-        `Fuel ${t.fuel}: each move uses 1. It refuels fully in your cities and aboard carriers, and crashes if it runs dry anywhere else.`,
+        `Fuel ${t.fuel}: each move uses 1. It refuels fully in your cities and aboard carriers, and crashes if it runs dry anywhere else. Carriers repair it like a city.`,
         `Ending a turn in the air (skip, sentry, or just not moving) burns half its unused moves in fuel, rounded up: ${Math.ceil(t.moves / 2)} for a full turn.`,
         `Landing in a city ends its move for the turn.`,
         `Orders: H home (nearest city or carrier), X explore, P patrol between two points.`] };
@@ -2320,13 +2770,13 @@ function helpRules(k) {
       attack: [
         `Doesn't fight normally. Each strike is a single shot: 50% to hit for ${t.ranged.dmg ?? t.str}, costing 1 move.`,
         `Outside cities: ${plural(t.ranged.perTurn, "strike")} per turn, on land units or ships. A ship at sea that survives fires back once; land units can't.`,
-        `On enemy cities: up to ${plural(t.ranged.cityPerTurn, "strike")} per turn on the strongest unit inside, parked aircraft included. No return fire.`,
-        `Bombing an empty enemy city knocks ${plural(C.raidSetback, "turn")} off whatever it's building.`,
+        `On enemy cities: up to ${plural(t.ranged.cityPerTurn, "strike")} per turn. Each one, you choose: bomb the strongest unit inside (parked aircraft included, no return fire), or bomb the industry.`,
+        `Bombing industry knocks ${plural(C.raidSetback, "turn")} off whatever the city is building. An empty enemy city can only have its industry bombed.`,
         `Can't attack aircraft in the open, and can't see hidden subs.`],
       defend: [
         `Anything attacking it gets a single shot. It fires back once only at fighters.`,
         `Enemy fighters on guard within ${plural(C.interceptRange, "tile")} of its target shoot at it first.`],
-      other: [`Fuel ${t.fuel}; refuels only in your cities. It can't land on carriers.`, `Ending a turn in the air burns half its unused moves in fuel, rounded up: ${Math.ceil(t.moves / 2)} if it doesn't move at all.`, `Landing in a city ends its move for the turn.`] };
+      other: [`Fuel ${t.fuel}; refuels in your cities and aboard carriers (it takes ${t.size} spaces; at most ${T.C.maxAboard.H} bombers per carrier).`, `Ending a turn in the air burns half its unused moves in fuel, rounded up: ${Math.ceil(t.moves / 2)} if it doesn't move at all.`, `Landing in a city ends its move for the turn.`] };
     case "D": return {
       role: "Fast, cheap escort and the main submarine hunter.",
       attack: [`Fights ships and aircraft over the sea normally.`, `Spots hidden submarines ${plural(C.detectRange, "tile")} away, so it can attack them without being ambushed.`],
@@ -2343,13 +2793,14 @@ function helpRules(k) {
         `Holds ${t.capacity} spaces: an army takes ${T.A.size || 1}, a tank ${T.K.size}.`,
         `Land units board by moving onto it, or with L in a city. Unload with O in a city, or just move them onto land.`] };
     case "C": return {
-      role: "A floating airfield for fighters.",
+      role: "A floating airfield for fighters and bombers, with its own air cover.",
       attack: [`Can't attack.`],
       defend: [
-        `Defends normally (${t.hp} hp, ${t.str} damage).`,
+        `Defends normally (${t.hp} hp, ${t.str} damage), but its anti-aircraft guns hit attacking aircraft for ${t.airDefense}, at sea or in port.`,
         `Each hp of damage costs ${t.capLossPerHp} fighter space${t.capLossPerHp === 1 ? "" : "s"}; fighters that no longer fit are lost. If it sinks, they all go down with it.`,
-        `Fighters aboard still intercept bombers, but they can't defend the carrier from ships.`],
-      other: [`Holds ${t.capacity} fighters and refuels them fully. Bombers can't land on it.`, `Fighters land by flying onto it, or with L in a city.`] };
+        `Air wing: when a ship attacks it, a fighter aboard launches and fires first (50% for ${t.airWing.dmg}), once per enemy turn. Not against a hidden sub's ambush.`,
+        `Fighters aboard also intercept bombers.`],
+      other: [`Holds ${t.capacity} spaces of aircraft: a fighter takes 1, a bomber ${T.H.size} (at most ${t.maxAboard.H} bombers). Refuels them fully and repairs them ${C.cityRepair} hp a turn, like a city.`, `Aircraft land by flying onto it, or with L in a city.`] };
     case "S": return {
       role: "Hidden ambusher with the hardest hit in the game.",
       attack: [
@@ -2391,9 +2842,16 @@ function helpBasics() {
       `Ships attacking a city fight one round per move instead of to the death.`]) +
     sec("Defenders", [
       `With several units in a city, attackers face the strongest first: highest hit points × damage. Ties go to the unit that's been there longest.`,
+      `Except fighters: attacking a city, they go after its fighters first, then its bombers, then the rest.`,
+      `Armies and fighters attacking units in a city do ${UNIT_TYPES.A.cityAssault.dmg} damage per hit.`,
+      `Armies in your city fire on adjacent enemy fighters (${UNIT_TYPES.A.garrisonFire.air} dmg) and ships (${UNIT_TYPES.A.garrisonFire.sea} dmg): one shot, and one back if the target survives (subs and transports can't). Tanks fire on fighters the same way.`,
+      `Ships docked in a city fire back for at most ${C.dockedReturnFire} damage; a sub in port can't fire back at all.`,
+      `Fortified: an army or tank that stays put in its own city for a full turn digs in (a bar under it on the map). When attacked in a normal fight it fires one free shot first, then the fight goes on. Only one per city each enemy turn: the first fight there gets it, later attacks that turn don't. Moving breaks it; garrison fire doesn't. Bomber strikes and ship rounds ignore it.`,
       `Outside cities only one unit fits per tile (cargo aboard a transport or carrier doesn't count).`]) +
     sec("Cities", [
-      `Only armies capture: ${pct(C.captureChance)} chance against an empty city, and the army is used up either way.`,
+      `Only armies capture, and only an empty city: ${pct(C.captureChance)} chance for a neutral one, ${pct(C.captureEnemyChance)} for an enemy one. The army is used up either way.`,
+      `A captured enemy city keeps building the same unit with ${Math.round(C.captureKeeps * 100)}% of its progress (the repeat discount is lost).`,
+      `Siege: with enemy land units or ships on ${C.siegeAdjacent} or more of the tiles around it, a city is besieged. Units inside can't repair; it still builds as normal.`,
       `Ships are built only in port cities (cities next to the sea).`]) +
     `</div><div style="display:grid;gap:14px">` +
     sec("Production", [
@@ -2405,7 +2863,7 @@ function helpBasics() {
       `Damaged transports and carriers lose cargo space, and anything that no longer fits is lost.`]) +
     sec("Sight and aircraft", [
       `Most units see ${plural(C.sight, "tile")} around them; fighters, bombers and destroyers see 2.`,
-      `Aircraft burn 1 fuel per move and crash if they run dry away from a city (or a carrier, for fighters). Landing in a city ends their move.`,
+      `Aircraft burn 1 fuel per move and crash if they run dry away from a city (or a carrier). Landing in a city ends their move.`,
       `Aircraft that end a turn in the air burn half their unused moves in fuel, rounded up (a bomber that doesn't move loses 2).`]) +
     `</div></div>`;
 }
@@ -2418,7 +2876,7 @@ function helpUnit(k) {
   if (t.fuel) stats += stat("Fuel", t.fuel);
   if (t.carries) stats += stat("Carries", t.capacity, t.carries === "land" ? "spaces" : "fighters");
   if (t.domain === "land") stats += stat("Transport", t.size || 1, (t.size || 1) === 1 ? "space" : "spaces");
-  if (t.domain === "air" && !t.noCarrier) stats += stat("Carrier", 1, "space");
+  if (t.domain === "air" && !t.noCarrier) stats += stat("Carrier", t.size || 1, (t.size || 1) === 1 ? "space" : "spaces");
   const sec = (h, items) => items.length ? `<div class="hsec"><h4>${h}</h4><ul>${items.map(s => `<li>${s}</li>`).join("")}</ul></div>` : "";
   const keys = Object.keys(UNIT_TYPES);
   const rows = keys.map(o => `<tr${o === k ? ' class="self"' : ""}><td>${UNIT_TYPES[o].name}</td>${attackCell(matchup(k, o))}${defendCell(matchup(o, k))}</tr>`).join("");
@@ -2493,7 +2951,7 @@ function renderCityPanel() {
   el.hidden = false;
   const coastal = isCoastal(idx(c.x, c.y)), t = UNIT_TYPES[c.prod];
   const here = unitsAt(c.x, c.y).filter(u => u.owner === 0);
-  let html = `<h3>City</h3><div class="title-row"><span class="name">${c.name}</span><span class="chip">${c.x},${c.y}</span><span class="chip">${coastal ? "Port" : "Inland"}</span></div>`;
+  let html = `<h3>City</h3><div class="title-row"><span class="name">${c.name}</span><span class="chip">${c.x},${c.y}</span><span class="chip">${coastal ? "Port" : "Inland"}</span>${besieged(c) ? `<span class="chip warn" title="Enemy units on ${CONFIG.siegeAdjacent}+ of the tiles around it">Besieged: no repairs</span>` : ""}</div>`;
   const need = buildCost(c);
   html += `<div>Building <b>${t.name}</b> · ${c.progress}/${need} turns${need < t.cost ? " · repeat discount" : ""}</div><div class="bar"><i style="width:${(c.progress / need) * 100}%"></i></div>`;
   html += `<div class="prod">` + Object.entries(UNIT_TYPES).map(([k, ut]) => {
@@ -2522,7 +2980,7 @@ function renderCityList() {
       return `<option value="${k}"${k === c.prod ? " selected" : ""}${dis ? " disabled" : ""} title="HP ${ut.hp} · Damage ${ut.str} · Moves ${ut.moves} · Sight ${ut.sight ?? CONFIG.sight}">${ut.name} (${buildCost(c, k)}t)</option>`;
     }).join("");
     const here = unitsAt(c.x, c.y).filter(u => u.owner === 0).length;
-    html += `<tr${G.cityPanel === c.id ? ' class="cur"' : ""}><td><button class="linkbtn" data-city="${c.id}">${c.name}</button>${coastal ? "" : ' <span class="disc" style="color:var(--muted)">inland</span>'}</td><td>${c.x},${c.y}</td>` +
+    html += `<tr${G.cityPanel === c.id ? ' class="cur"' : ""}><td><button class="linkbtn" data-city="${c.id}">${c.name}</button>${coastal ? "" : ' <span class="disc" style="color:var(--muted)">inland</span>'}${besieged(c) ? ' <span class="disc" style="color:var(--bad)">besieged</span>' : ""}</td><td>${c.x},${c.y}</td>` +
       `<td><select data-cityprod="${c.id}" id="prod-${c.id}" aria-label="Production for ${c.name}">${opts}</select></td>` +
       `<td><span class="mini"><i style="width:${(c.progress / need) * 100}%"></i></span>${c.progress}/${need}${need < UNIT_TYPES[c.prod].cost ? ' <span class="disc">repeat</span>' : ""}</td>` +
       `<td class="${left <= 1 ? "soon" : ""}">${left <= 1 ? "next turn" : left + " turns"}</td><td>${here || ""}</td></tr>`;
@@ -2610,7 +3068,7 @@ function act(name) {
   if (name === "clear") { u.orders = null; u.sentry = false; u.skip = false; renderAll(); return; }
   if (name === "load") {
     const tr = G.units.find(o => o !== u && o.x === u.x && o.y === u.y && canCarry(o, u));
-    if (tr) { board(u, tr); afterAction(); } else flash(isLand(u.type) ? "No transport with space here." : UNIT_TYPES[u.type].noCarrier ? `${UNIT_TYPES[u.type].name}s can't land on carriers.` : UNIT_TYPES[u.type].domain === "air" ? "No carrier with space here." : "This unit can't be carried.");
+    if (tr) { board(u, tr); afterAction(); } else flash(isLand(u.type) ? "No transport with space here." : UNIT_TYPES[u.type].noCarrier ? `${UNIT_TYPES[u.type].name}s can't land on carriers.` : UNIT_TYPES[u.type].domain === "air" ? (u.type === "H" ? "No carrier here with room for a bomber (2 spaces, at most 2 bombers each)." : "No carrier with space here.") : "This unit can't be carried.");
     return;
   }
   if (name === "center") { centerOn(u.x, u.y); return; }
@@ -2670,6 +3128,12 @@ document.addEventListener("keydown", e => {
   if (!surrenderModal.hidden) { if (e.key === "Escape") { e.preventDefault(); answerSurrender(false); } else if (e.key === "Enter" && !e.target.closest("button")) e.preventDefault(); return; }
   if (!helpModal.hidden) { if (e.key === "Escape" || e.key === "?") { e.preventDefault(); helpModal.hidden = true; document.getElementById("helpBtn").focus(); } return; }
   if (e.key === "?" && !e.target.closest("input, textarea, select")) { e.preventDefault(); openHelp(); return; }
+  if (!bombChoice.hidden) {
+    if (e.key === "1") { e.preventDefault(); closeBomb("units"); }
+    else if (e.key === "2") { e.preventDefault(); closeBomb("industry"); }
+    else if (e.key === "Escape") { e.preventDefault(); closeBomb(null); }
+    return;
+  }
   if (!prodConfirm.hidden) {
     if (e.key === "Enter") { e.preventDefault(); closeProdConfirm(true); }
     else if (e.key === "Escape") { e.preventDefault(); closeProdConfirm(false); }
