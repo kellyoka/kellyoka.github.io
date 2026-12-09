@@ -3222,19 +3222,22 @@ document.addEventListener("change", e => {
   const c = G.cities[+sel.dataset.cityprod];
   if (c && c.owner === 0 && c.prod !== sel.value) { G.cityPanel = c.id; requestProd(c, sel.value); }
 });
-// Switching a city away from anything but an Army asks first: its progress, and its repeat discount once
-// something else gets built, are worth more than an army's.
+// Switching production asks first only when real work would be thrown away: a non-army unit that's already
+// under way, or an army that's just 1 or 2 turns from done.
 const prodConfirm = document.getElementById("prodConfirm");
 let prodPending = null;
 function setProd(c, k) { c.prod = k; c.progress = 0; renderAll(); }
 function requestProd(c, k) {
-  if (c.prod === "A") { setProd(c, k); return; }
-  const from = UNIT_TYPES[c.prod].name, to = UNIT_TYPES[k].name, done = c.progress || 0;
+  const done = c.progress || 0, left = buildCost(c) - done;
+  const ask = done > 0 && (c.prod !== "A" || left <= 2);
+  if (!ask) { setProd(c, k); return; }
+  const from = UNIT_TYPES[c.prod].name, to = UNIT_TYPES[k].name;
   const disc = c.lastBuilt === c.prod; // it's currently getting the repeat discount on this unit
   prodPending = { id: c.id, k };
   document.getElementById("prodConfirmText").textContent =
     `Switch ${c.name} from ${from} to ${to}?` +
-    (done ? ` The ${plural(done, "turn")} already spent on the ${from.toLowerCase()} will be lost.` : "") +
+    (c.prod === "A" ? ` Its army is ${left === 1 ? "due next turn" : "2 turns from done"}.` : "") +
+    ` The ${plural(done, "turn")} already spent on the ${from.toLowerCase()} will be lost.` +
     (disc ? ` Once ${k === "A" ? "an" : "a"} ${to.toLowerCase()} is built, its next ${from.toLowerCase()} costs the full ${UNIT_TYPES[c.prod].cost} turns again instead of ${buildCost(c, c.prod)}.` : "") +
     ` ${k === "A" ? "An" : "A"} ${to.toLowerCase()} takes ${plural(buildCost(c, k), "turn")} here.`;
   document.getElementById("prodGo").innerHTML = `Build ${to} <kbd>Enter</kbd>`;
